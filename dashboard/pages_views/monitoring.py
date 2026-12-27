@@ -282,3 +282,10 @@ def render_live_monitoring_page(bundle: Dict[str, Any], theme: str) -> None:
                             f"{res['safest']['distance_km']:.2f} km • Avg Risk: {res['safest']['avg_risk']:.1%} ({diff_r:+.1%})",
                         )
                     st_folium(build_route_comparison_map(res, theme=theme), width=None, height=430, returned_objects=[])
+                    if res.get("warnings"):
+                        for w in res["warnings"]:
+                            st.caption(f"⚠️ {w}")
+                    st.caption(
+                        f"OSM speed coverage: {res['total_edges'] - res['fallback_speed_edges']:,}/{res['total_edges']:,} edges explicit maxspeed "
+                        f"({res['fallback_speed_edges']:,} highway-class fallback)."
+                    )

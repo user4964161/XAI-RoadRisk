@@ -67,8 +67,9 @@ S8_Project/
 python3 -m venv .venv
 source .venv/bin/activate
 
-# 2. Install dependencies
-pip install -r requirements.txt
+# 2. Install dependencies (exact verified lockfile recommended)
+pip install -r requirements-lock.txt
+# Or flexible ranges: pip install -r requirements.txt
 
 # 3. Run complete end-to-end real-data pipeline
 python scripts/run_pipeline.py
@@ -111,6 +112,20 @@ Panel (**F-06 train-only cell selection**, cell `3_9` excluded): **525,600 rows*
 
 > *Honest Research Note:* Removing Temporal Attention (`0.2685 ± 0.0004`) and lagged citywide Weather features (`0.2679 ± 0.0006`) matched or slightly outperformed the full architecture on this dataset. No formal statistical significance test is claimed from `n=3` seeds.  
 > *Config Note (`0.2654` vs `0.2642`):* The main benchmark `CNN-LSTM-Attention` (`0.2642`) uses `batch_size=256`, `max_epochs=25`, `seed=42`, whereas all 5 ablation variants share an identical `batch_size=512`, `max_epochs=12` budget across 3 seeds (`[42: 0.2645, 102: 0.2666, 202: 0.2651]`).
+
+### Dataset Construction, Warm-Up & Sequence Window Accounting (F-13)
+
+1. **Historical-Prior & Lag Warm-Up Drop:** The first `seq_len = 8` three-hour buckets (`2024-01-01 00:00–21:00`, `24h`) are dropped from the final panel so every retained row starting `2024-01-02 00:00` has valid lagged crashes (`lag_crash_1..8`) and strictly past weather (`weather_obs_max_ts < time_bucket`). Training-only priors (`hist_cell_crash_rate`, `hist_cell_hour_rate`) are computed on `time_bucket <= train_end_ts` including `2024-01-01` (still strictly inside training — zero val/test leakage; `0.00069` difference vs. post-warmup train mean).
+2. **Initial Sequence Window Offset (`630` / `637` rows):** Because `CNN-LSTM-Attention` consumes causal lookback sequences of length `seq_len = 8`, the first `seq_len - 1 = 7` timestamps of each cell in the processed panel cannot form a complete sequence and are skipped inside `train`:
+   - **Pre-P1 (`91` cells):** `91 × 7 = 637` rows skipped (`371,735` panel train rows → `371,098` sequence train rows).
+   - **Post-P1 (`90` train-selected cells):** `90 × 7 = 630` rows skipped (`367,650` panel train rows → `367,020` sequence train rows).
+   - Validation (`78,930`) and test (`79,020`) counts are unchanged because their lookback windows cross backward into the preceding split cleanly.
+
+### Routing, Joint IG & Reproducibility Controls (P2 — F-10, F-11, F-12)
+
+- **Risk-Aware Routing (`src/risk/engine.py`):** Parses explicit OSM `maxspeed` (`2,269 / 17,948` edges) with highway-class fallbacks (`15,679` edges), maps risk at edge midpoints (conservative `25th`-percentile fallback for the `5` uncovered edges), avoids mutating cached graphs, and flags out-of-coverage timestamps transparently.
+- **Joint `(x_seq, x_spatial)` Integrated Gradients (`outputs/metrics/ig_joint_audit.json`):** `zero_hazard` baseline achieved `mean |Δ| = 0.00007` convergence error (stability `ρ = 0.9908 ± 0.0066`), showing `96.79%` sequence-branch vs `3.21%` `3×3` spatial-branch model sensitivity (associational, non-causal).
+- **Reproducibility:** Exact versions pinned in [requirements-lock.txt](requirements-lock.txt) (`92` packages), RNGs + `DataLoader` generators/workers + deterministic cuDNN configured in `src/models/train.py`. Controlled 2-run GPU repeatability check (`seed=42`, `batch=512`, `2` epochs) produced exact match (`Δ loss = 0.0`, `Δ PR-AUC = 0.0`). *Limitation:* Certain CUDA atomic operations (`warn_only=True`) and evolving Open-Meteo API snapshots can still introduce drift across different hardware/dates; export `CUBLAS_WORKSPACE_CONFIG=:4096:8` before launching Python for strictest CUDA determinism.
 
 ### Explainability & Uncertainty Validation (F-03, F-04, F-05 — Associational, Non-Causal)
 

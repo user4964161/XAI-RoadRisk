@@ -51,12 +51,42 @@ from src.utils.logger import get_logger
 LOGGER = get_logger(__name__)
 
 
-def set_seed(seed: int = 42) -> None:
+def set_seed(seed: int = 42, deterministic: bool = True) -> None:
+    """Seed Python, NumPy, and PyTorch RNGs and configure deterministic cuDNN where supported (F-12)."""
+    import os
+
+    os.environ["PYTHONHASHSEED"] = str(seed)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    if deterministic:
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        try:
+            torch.use_deterministic_algorithms(True, warn_only=True)
+        except Exception:
+            pass
+
+
+def _seed_worker(worker_id: int) -> None:
+    worker_seed = torch.initial_seed() % (2 ** 32)
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+
+def _make_seeded_loader(dataset: TensorDataset, batch_size: int, shuffle: bool, seed: int = 42) -> DataLoader:
+    gen = torch.Generator()
+    gen.manual_seed(int(seed))
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=shuffle,
+        drop_last=False,
+        generator=gen if shuffle else None,
+        worker_init_fn=_seed_worker,
+    )
 
 
 def _train_torch_model(
@@ -71,6 +101,7 @@ def _train_torch_model(
     device: str,
     max_epochs: int | None = None,
     use_spatial: bool = True,
+    seed: int = 42,
 ) -> Tuple[SpatioTemporalCNNLSTMAttention, Dict[str, List[float]], float]:
     """Train PyTorch model with weighted BCE loss, AdamW, cosine LR, and validation PR-AUC early stopping."""
     model = model.to(device)
@@ -91,14 +122,14 @@ def _train_torch_model(
         torch.from_numpy(X_sp_tr),
         torch.from_numpy(y_tr),
     )
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
+    train_loader = _make_seeded_loader(train_ds, batch_size=batch_size, shuffle=True, seed=seed)
 
     val_ds = TensorDataset(
         torch.from_numpy(X_seq_va),
         torch.from_numpy(X_sp_va),
         torch.from_numpy(y_va),
     )
-    val_loader = DataLoader(val_ds, batch_size=batch_size * 2, shuffle=False)
+    val_loader = _make_seeded_loader(val_ds, batch_size=batch_size * 2, shuffle=False, seed=seed)
 
     from sklearn.metrics import average_precision_score
 
@@ -384,6 +415,7 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
         tensors.X_seq[va_mask], tensors.X_spatial[va_mask], tensors.y[va_mask],
         cfg_dl,
         device=device,
+        seed=seed,
     )
 
     # Save checkpoint with architecture hyperparameters
@@ -615,6 +647,7 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
                     device=device,
                     max_epochs=abl_epochs,
                     use_spatial=use_sp,
+                    seed=sd,
                 )
                 va_o = _predict_torch_batched(m_abl, X_va_a, tensors.X_spatial[va_mask], device=device, use_spatial=use_sp)
                 te_o = _predict_torch_batched(m_abl, X_te_a, tensors.X_spatial[te_mask], device=device, use_spatial=use_sp)

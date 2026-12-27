@@ -1,0 +1,45 @@
+{
+  "device": "cuda",
+  "seed": 42,
+  "max_epochs": 2,
+  "batch_size": 512,
+  "deterministic_cudnn": true,
+  "runs": [
+    {
+      "run": 1,
+      "train_loss": [
+        1.10035,
+        1.07424
+      ],
+      "val_loss": [
+        1.12125,
+        1.11539
+      ],
+      "val_pr_auc": [
+        0.30479,
+        0.30646
+      ],
+      "seconds": 20.4
+    },
+    {
+      "run": 2,
+      "train_loss": [
+        1.10035,
+        1.07424
+      ],
+      "val_loss": [
+        1.12125,
+        1.11539
+      ],
+      "val_pr_auc": [
+        0.30479,
+        0.30646
+      ],
+      "seconds": 15.9
+    }
+  ],
+  "max_abs_train_loss_diff": 0.0,
+  "max_abs_val_pr_auc_diff": 0.0,
+  "exact_bitwise_repeat": true,
+  "note": "Minor floating-point non-determinism can still occur on certain CUDA atomic ops (warn_only=True) unless CUBLAS_WORKSPACE_CONFIG=:4096:8 is exported before process start."
+}

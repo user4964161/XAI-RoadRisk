@@ -188,6 +188,194 @@ def decompose_permanent_vs_temporary(
     }
 
 
+def compute_joint_integrated_gradients(
+    model: SpatioTemporalCNNLSTMAttention,
+    x_seq: np.ndarray,
+    x_spatial: np.ndarray,
+    base_seq: np.ndarray | None = None,
+    base_spatial: np.ndarray | None = None,
+    steps: int = 32,
+) -> Dict[str, Any]:
+    """Compute JOINT Integrated Gradients over `(x_seq, x_spatial)` with convergence delta (F-11).
+
+    Returns associational (non-causal) attributions for BOTH the sequence branch and
+    the 3x3 spatial neighbor CNN branch, plus the exact completeness/convergence delta:
+        delta = (sum(seq_attr) + sum(spatial_attr)) - (f(x) - f(baseline)).
+    """
+    model_cpu = model.to("cpu").eval()
+    x_t = torch.from_numpy(x_seq.astype(np.float32))
+    sp_t = torch.from_numpy(x_spatial.astype(np.float32))
+    b_seq = torch.zeros_like(x_t) if base_seq is None else torch.from_numpy(base_seq.astype(np.float32))
+    b_sp = torch.zeros_like(sp_t) if base_spatial is None else torch.from_numpy(base_spatial.astype(np.float32))
+
+    with torch.no_grad():
+        fx = float(model_cpu(x_t, sp_t).item())
+        fb = float(model_cpu(b_seq, b_sp).item())
+    target_diff = fx - fb
+
+    try:
+        from captum.attr import IntegratedGradients
+
+        ig = IntegratedGradients(lambda s, sp: model_cpu(s, sp))
+        attrs, conv_delta = ig.attribute(
+            (x_t, sp_t),
+            baselines=(b_seq, b_sp),
+            n_steps=steps,
+            internal_batch_size=min(steps, 16),
+            return_convergence_delta=True,
+        )
+        seq_attr_np = attrs[0].squeeze(0).detach().cpu().numpy().astype(np.float32)
+        sp_attr_np = attrs[1].squeeze(0).detach().cpu().numpy().astype(np.float32)
+        delta_val = float(conv_delta.detach().cpu().numpy().ravel()[0])
+    except Exception as exc:
+        LOGGER.warning("Captum joint IG fallback triggered (%s); using Riemann sum.", exc)
+        tot_g_seq = torch.zeros_like(x_t)
+        tot_g_sp = torch.zeros_like(sp_t)
+        for alpha in np.linspace(0.0, 1.0, steps, endpoint=False) + 0.5 / steps:
+            inp_s = (b_seq + float(alpha) * (x_t - b_seq)).detach().requires_grad_(True)
+            inp_sp = (b_sp + float(alpha) * (sp_t - b_sp)).detach().requires_grad_(True)
+            out = model_cpu(inp_s, inp_sp).sum()
+            gs, gsp = torch.autograd.grad(out, (inp_s, inp_sp))
+            tot_g_seq += gs.detach()
+            tot_g_sp += gsp.detach()
+        seq_attr_np = (((x_t - b_seq) * tot_g_seq / steps).squeeze(0).cpu().numpy()).astype(np.float32)
+        sp_attr_np = (((sp_t - b_sp) * tot_g_sp / steps).squeeze(0).cpu().numpy()).astype(np.float32)
+        delta_val = float((seq_attr_np.sum() + sp_attr_np.sum()) - target_diff)
+
+    return {
+        "seq_time_feat_attr": seq_attr_np,               # (T, F)
+        "seq_feat_attr": seq_attr_np.sum(axis=0),        # (F,)
+        "spatial_attr": sp_attr_np,                      # (C_sp, 3, 3)
+        "spatial_channel_attr": sp_attr_np.sum(axis=(1, 2)),  # (C_sp,)
+        "logit_x": fx,
+        "logit_baseline": fb,
+        "logit_diff": target_diff,
+        "convergence_delta": delta_val,
+        "is_causal": False,
+    }
+
+
+def run_joint_ig_baseline_audit(cfg: Dict[str, Any] | None = None, n_samples: int = 20, steps: int = 32) -> Dict[str, Any]:
+    """Compare joint `(x_seq, x_spatial)` IG across 3 baselines: train_mean, zero_hazard, low_risk_p05 (F-11)."""
+    cfg = cfg or load_config()
+    seed = int(cfg["project"]["seed"])
+    rng = np.random.default_rng(seed)
+    proc_dir = resolve_path(cfg, "processed_dir")
+    models_dir = resolve_path(cfg, "models_dir")
+    metrics_dir = resolve_path(cfg, "metrics_dir")
+
+    panel = pd.read_parquet(proc_dir / "panel_dataset.parquet")
+    cell_meta = pd.read_parquet(proc_dir / "cell_metadata.parquet")
+    sb = joblib.load(models_dir / "scaler.joblib")
+    scaler = sb["scaler"]
+    feature_cols: List[str] = sb["feature_cols"]
+    seq_len = int(cfg["sequence"]["seq_len"])
+    tensors = build_spatiotemporal_tensors(panel, cell_meta, feature_cols, scaler, seq_len=seq_len)
+
+    ckpt = torch.load(models_dir / "cnn_lstm_attn.pt", map_location="cpu", weights_only=False)
+    model = SpatioTemporalCNNLSTMAttention(**ckpt["model_kwargs"])
+    model.load_state_dict(ckpt["state_dict"])
+    model.eval()
+
+    # Construct physically meaningful baseline vectors in StandardScaler space
+    tr_flat = tensors.flat_X[tensors.split == "train"]
+    low_p05_vec = np.quantile(tr_flat, 0.05, axis=0).astype(np.float32)
+
+    neutral_raw = {
+        "rain_mm": 0.0,
+        "snowfall_cm": 0.0,
+        "visibility_m": 16000.0,
+        "temperature_c": 15.0,
+        "wind_speed_kmh": 8.0,
+        "humidity_pct": 50.0,
+        "cloud_cover_pct": 20.0,
+        "is_dark": 0.0,
+        "is_freezing": 0.0,
+        "is_wet_or_icy": 0.0,
+        "is_weekend": 0.0,
+        "is_rush_hour": 0.0,
+        "lag_crash_1": 0.0,
+        "lag_crash_2": 0.0,
+        "lag_crash_4": 0.0,
+        "lag_crash_8": 0.0,
+        "rolling_crash_4": 0.0,
+        "rolling_crash_8": 0.0,
+        "neighbor_lag_crash_1": 0.0,
+        "neighbor_rolling_4": 0.0,
+    }
+    neutral_scaled = np.zeros(len(feature_cols), dtype=np.float32)
+    for fi, fname in enumerate(feature_cols):
+        if fname in neutral_raw:
+            neutral_scaled[fi] = float((neutral_raw[fname] - scaler.mean_[fi]) / max(scaler.scale_[fi], 1e-6))
+
+    te_idx = np.where(tensors.split == "test")[0]
+    pos_te = te_idx[tensors.y[te_idx] == 1]
+    neg_te = te_idx[tensors.y[te_idx] == 0]
+    chosen = np.concatenate([
+        rng.choice(pos_te, size=n_samples // 2, replace=False),
+        rng.choice(neg_te, size=n_samples - n_samples // 2, replace=False),
+    ])
+
+    baselines = {
+        "train_mean": (np.zeros((1, seq_len, len(feature_cols)), dtype=np.float32), np.zeros((1, 3, 3, 3), dtype=np.float32)),
+        "zero_hazard": (np.tile(neutral_scaled, (1, seq_len, 1)), np.zeros((1, 3, 3, 3), dtype=np.float32)),
+        "low_risk_p05": (np.tile(low_p05_vec, (1, seq_len, 1)), np.zeros((1, 3, 3, 3), dtype=np.float32)),
+    }
+
+    noise_std = float(cfg["explainability"]["stability_noise_std"])
+    report: Dict[str, Any] = {"n_samples": int(len(chosen)), "steps": steps, "is_causal": False, "baselines": {}}
+    per_baseline_ranks: Dict[str, np.ndarray] = {}
+
+    for bname, (b_seq, b_sp) in baselines.items():
+        deltas, seq_shares, sp_shares, stab_corrs = [], [], [], []
+        feat_abs_list = []
+        for idx in chosen:
+            xs = tensors.X_seq[idx : idx + 1]
+            xp = tensors.X_spatial[idx : idx + 1]
+            res = compute_joint_integrated_gradients(model, xs, xp, b_seq, b_sp, steps=steps)
+            deltas.append(abs(res["convergence_delta"]))
+            seq_m = float(np.abs(res["seq_feat_attr"]).sum())
+            sp_m = float(np.abs(res["spatial_attr"]).sum())
+            tot = max(seq_m + sp_m, 1e-8)
+            seq_shares.append(100.0 * seq_m / tot)
+            sp_shares.append(100.0 * sp_m / tot)
+            feat_abs_list.append(np.abs(res["seq_feat_attr"]))
+
+            # Noise stability check (first 10 samples)
+            if len(stab_corrs) < 10:
+                xs_n = xs + rng.normal(0.0, noise_std, size=xs.shape).astype(np.float32)
+                xp_n = xp + rng.normal(0.0, noise_std, size=xp.shape).astype(np.float32)
+                res_n = compute_joint_integrated_gradients(model, xs_n, xp_n, b_seq, b_sp, steps=steps)
+                c, _ = spearmanr(res["seq_feat_attr"], res_n["seq_feat_attr"])
+                if np.isfinite(c):
+                    stab_corrs.append(float(c))
+
+        mean_abs = np.mean(np.stack(feat_abs_list, axis=0), axis=0)
+        per_baseline_ranks[bname] = mean_abs
+        report["baselines"][bname] = {
+            "mean_abs_convergence_delta": round(float(np.mean(deltas)), 5),
+            "max_abs_convergence_delta": round(float(np.max(deltas)), 5),
+            "seq_branch_share_pct": round(float(np.mean(seq_shares)), 2),
+            "spatial_branch_share_pct": round(float(np.mean(sp_shares)), 2),
+            "stability_spearman_mean": round(float(np.mean(stab_corrs)), 4),
+            "stability_spearman_std": round(float(np.std(stab_corrs)), 4),
+            "top_5_features": [feature_cols[i] for i in np.argsort(-mean_abs)[:5]],
+        }
+
+    # Baseline rank sensitivity (Spearman correlation of global rankings across baselines)
+    pairs = [("train_mean", "zero_hazard"), ("train_mean", "low_risk_p05"), ("zero_hazard", "low_risk_p05")]
+    report["baseline_rank_agreement"] = {
+        f"{a}_vs_{b}": round(float(spearmanr(per_baseline_ranks[a], per_baseline_ranks[b]).statistic), 4)
+        for a, b in pairs
+    }
+    report["note"] = "Joint IG attributes associational model sensitivity across both sequence and 3x3 spatial branches — not causal effects."
+
+    out_path = metrics_dir / "ig_joint_audit.json"
+    out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    LOGGER.info("F-11 Joint IG Audit saved to %s", out_path)
+    return report
+
+
 def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     """Generate and persist SHAP values, IG validation, faithfulness, and stability metrics."""
     cfg = cfg or load_config()

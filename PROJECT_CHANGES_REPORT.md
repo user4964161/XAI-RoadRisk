@@ -276,3 +276,31 @@ Built a complete, modular, tested, end-to-end research platform powered by real 
 - `.venv/bin/pytest -v` → **`18/18 passed`** in `3.82s`.
 - Streamlit `AppTest` sweep → **`9/9` dashboard pages passed (`0` exceptions)**.
 - Git status: *uncommitted on `fix/p1-methodology-validity`; awaiting user review and explicit approval before committing/pushing or starting P2*.
+
+---
+
+## Entry #008 — P2 Reproducibility, Routing, Joint IG & Documentation (F-10–F-14) on `fix/p2-reproducibility-routing`
+
+- **Timestamp:** `2026-12-27 20:30 IST`
+- **User Prompt Summary:** Implement P2 findings on `fix/p2-reproducibility-routing` branched from P1 commit `fce21bb`: **F-10** (hardened non-mutating routing with OSM speeds & midpoints), **F-11** (joint `(x_seq, x_spatial)` IG with convergence delta & 3 baselines), **F-12** (pinned lockfile + seeded DataLoader + deterministic cuDNN + repeatability check), **F-13** (explain `630`/`637` skipped sequence windows & warmup), and **F-14** (targeted regression tests). Stop before pushing, merging, or starting additional features.
+
+### Before
+- `compare_routes()` used constant `40 km/h`, origin-node-only risk, network-mean fallback, mutated cached `G` in-place, and gave no warning on out-of-coverage timestamps.
+- Integrated Gradients held `x_spatial` fixed (zero spatial attribution) and only tested a `train_mean` baseline without convergence delta.
+- No pinned lockfile, unseeded `DataLoader` shuffle, and cuDNN determinism unset.
+- Initial `630`/`637` sequence window offset and warmup details were under-documented.
+
+### After
+- **F-10 (`src/risk/engine.py`, `dashboard/pages_views/monitoring.py`):** Added `_parse_edge_speed_kmh()` (`2,269/17,948` explicit OSM `maxspeed`, `15,679` highway-class fallback), edge-midpoint mapping, local non-mutating `nx.DiGraph`, `25th`-percentile fallback (`5` uncovered edges), and explicit out-of-coverage warnings (`5_7→6_8`: `-14.8%` risk for `+0.1 min`; `5_8→7_5`: `-23.3%` risk for `+0.3 min`).
+- **F-11 (`src/explainability/xai.py`, `outputs/metrics/ig_joint_audit.json`):** Added `compute_joint_integrated_gradients()` and `run_joint_ig_baseline_audit()` across `train_mean`, `zero_hazard` (`mean |Δ| = 0.00007`, stability `ρ = 0.9908 ± 0.0066`, `96.79%` seq / `3.21%` spatial), and `low_risk_p05` (`mean |Δ| = 0.00080`, `95.82%` / `4.18%`).
+- **F-12 (`requirements-lock.txt`, `src/models/train.py`, `outputs/metrics/reproducibility_check.json`):** Generated `92`-package lockfile; seeded RNGs + `DataLoader` generators/workers + deterministic cuDNN (`warn_only=True`). Controlled 2-run GPU test matched exactly (`max_abs_train_loss_diff = 0.0`, `max_abs_val_pr_auc_diff = 0.0`).
+- **F-13 (`README.md`, `P2_REMEDIATION_REPORT.md`):** Documented `24h` warmup drop and `90 × 7 = 630` (post-P1) / `91 × 7 = 637` (pre-P1) initial sequence window skips.
+- **F-14 (`tests/test_p2_remediation.py`):** Added `5` targeted P2 regression tests (total suite: `23` tests).
+
+### Files Added / Modified
+- Added: `requirements-lock.txt`, `tests/test_p2_remediation.py`, `P2_REMEDIATION_REPORT.md`, `outputs/metrics/ig_joint_audit.json`, `outputs/metrics/reproducibility_check.json`
+- Modified: `src/risk/engine.py`, `src/explainability/xai.py`, `src/models/train.py`, `dashboard/pages_views/monitoring.py`, `README.md`, `PROJECT_CHANGES_REPORT.md` (appended Entry #008)
+
+### Tests & Verification
+- Full `pytest -v` (`23` tests) and `9/9` Streamlit `AppTest` sweep run immediately prior to local commit.
+- Git status: *committed locally on `fix/p2-reproducibility-routing` only; not pushed or merged*.

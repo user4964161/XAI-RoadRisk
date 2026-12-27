@@ -382,6 +382,40 @@ class RiskAssessmentEngine:
             "applied_overrides": overrides,
         }
 
+    @staticmethod
+    def _parse_edge_speed_kmh(data: Dict[str, Any]) -> Tuple[float, bool]:
+        """Parse OSM `maxspeed` (km/h) with documented highway-class fallbacks (F-10)."""
+        fallback_map = {
+            "motorway": 88.0,
+            "motorway_link": 56.0,
+            "trunk": 72.0,
+            "trunk_link": 48.0,
+            "primary": 56.0,
+            "primary_link": 40.0,
+            "secondary": 48.0,
+            "secondary_link": 36.0,
+            "tertiary": 40.0,
+            "residential": 32.0,
+            "unclassified": 36.0,
+        }
+        raw = data.get("maxspeed")
+        if isinstance(raw, list):
+            raw = raw[0] if raw else None
+        if raw is not None and not (isinstance(raw, float) and np.isnan(raw)):
+            text = str(raw).lower().strip()
+            num_str = "".join(ch for ch in text.split()[0] if ch.isdigit() or ch == ".")
+            if num_str:
+                val = float(num_str)
+                if 5.0 <= val <= 130.0:
+                    if "mph" in text or (val <= 55.0 and "km" not in text):
+                        return val * 1.60934, False
+                    return val, False
+
+        hw = data.get("highway", "tertiary")
+        if isinstance(hw, list):
+            hw = hw[0] if hw else "tertiary"
+        return float(fallback_map.get(str(hw), 40.0)), True
+
     def compare_routes(
         self,
         origin_cell: str,
@@ -389,7 +423,7 @@ class RiskAssessmentEngine:
         target_time: pd.Timestamp,
         risk_weight: float = 3.0,
     ) -> Dict[str, Any] | None:
-        """Optional advanced module: compare fastest vs risk-aware route on real OSMnx drive graph."""
+        """Compare fastest vs risk-aware route on OSMnx drive graph without mutating cached graph (F-10)."""
         if not self.graph_path.exists():
             return None
         import networkx as nx
@@ -399,6 +433,9 @@ class RiskAssessmentEngine:
             self._graph_cache = ox.load_graphml(self.graph_path)
         G = self._graph_cache
 
+        if origin_cell not in set(self.cell_meta["cell_id"]) or dest_cell not in set(self.cell_meta["cell_id"]):
+            return None
+
         orig_row = self.cell_meta[self.cell_meta["cell_id"] == origin_cell].iloc[0]
         dest_row = self.cell_meta[self.cell_meta["cell_id"] == dest_cell].iloc[0]
         orig_node = ox.distance.nearest_nodes(G, float(orig_row["lon_center"]), float(orig_row["lat_center"]))
@@ -407,43 +444,124 @@ class RiskAssessmentEngine:
             return None
 
         # Lookup predicted risk per grid cell at target_time
-        snap = self.test_preds[self.test_preds["time_bucket"] == target_time]
-        risk_map = snap.set_index("cell_id")["dl_risk_score"].to_dict()
+        target_ts = pd.Timestamp(target_time)
+        snap = self.test_preds[self.test_preds["time_bucket"] == target_ts]
+        ts_in_coverage = not snap.empty
+        warnings: List[str] = []
+
+        if ts_in_coverage:
+            risk_map = snap.set_index("cell_id")["dl_risk_score"].to_dict()
+            # Conservative low-traffic prior (25th percentile) for cells outside the 90 active cells
+            fallback_risk = float(np.quantile(list(risk_map.values()), 0.25))
+        else:
+            risk_map = {}
+            fallback_risk = 0.0
+            warnings.append(
+                f"Timestamp {target_ts} is outside test prediction coverage "
+                f"({self.test_preds['time_bucket'].min()} to {self.test_preds['time_bucket'].max()}). "
+                "Risk-aware route degrades to travel-time weighting."
+            )
+
         bbox = self.cfg["data"]["bbox"]
         lat_s = float(self.cfg["data"]["grid_lat_step"])
         lon_s = float(self.cfg["data"]["grid_lon_step"])
-        default_risk = float(np.mean(list(risk_map.values()))) if risk_map else 0.1
 
-        # Compute travel time and risk-penalized cost per edge
+        # Compute edge weights into a local copy — NEVER mutate `self._graph_cache`!
+        def _cell_for(lat: float, lon: float) -> str:
+            r = int(np.floor((lat - bbox["lat_min"]) / lat_s))
+            c = int(np.floor((lon - bbox["lon_min"]) / lon_s))
+            return f"{r}_{c}"
+
+        edge_time: Dict[Tuple[Any, Any, int], float] = {}
+        edge_risk: Dict[Tuple[Any, Any, int], float] = {}
+        edge_cost: Dict[Tuple[Any, Any, int], float] = {}
+        edge_len: Dict[Tuple[Any, Any, int], float] = {}
+        fallback_speed_edges = 0
+        uncovered_edges = 0
+        total_edges = 0
+
         for u, v, k, data in G.edges(keys=True, data=True):
+            total_edges += 1
             length_m = float(data.get("length", 50.0))
-            travel_s = length_m / 11.1  # ~40 km/h urban arterial baseline
-            nu = G.nodes[u]
-            r = int(np.floor((float(nu["y"]) - bbox["lat_min"]) / lat_s))
-            c = int(np.floor((float(nu["x"]) - bbox["lon_min"]) / lon_s))
-            cid = f"{r}_{c}"
-            cell_risk = float(risk_map.get(cid, default_risk))
-            data["travel_time_s"] = travel_s
-            data["edge_risk"] = cell_risk
-            data["risk_cost"] = travel_s * (1.0 + risk_weight * cell_risk)
+            speed_kmh, used_fb_speed = self._parse_edge_speed_kmh(data)
+            if used_fb_speed:
+                fallback_speed_edges += 1
+            speed_ms = max(speed_kmh / 3.6, 1.4)
+            travel_s = length_m / speed_ms
+
+            # Edge-midpoint spatial mapping (and average endpoints if spanning cells)
+            nu, nv = G.nodes[u], G.nodes[v]
+            mid_lat = 0.5 * (float(nu["y"]) + float(nv["y"]))
+            mid_lon = 0.5 * (float(nu["x"]) + float(nv["x"]))
+            mid_cid = _cell_for(mid_lat, mid_lon)
+            if mid_cid in risk_map:
+                r_val = float(risk_map[mid_cid])
+            else:
+                u_cid = _cell_for(float(nu["y"]), float(nu["x"]))
+                v_cid = _cell_for(float(nv["y"]), float(nv["x"]))
+                found = [float(risk_map[c]) for c in (u_cid, v_cid) if c in risk_map]
+                if found:
+                    r_val = float(np.mean(found))
+                else:
+                    r_val = fallback_risk
+                    uncovered_edges += 1
+
+            edge_len[(u, v, k)] = length_m
+            edge_time[(u, v, k)] = travel_s
+            edge_risk[(u, v, k)] = r_val
+            edge_cost[(u, v, k)] = travel_s * (1.0 + float(risk_weight) * r_val)
+
+        if ts_in_coverage and uncovered_edges > 0:
+            warnings.append(
+                f"{uncovered_edges}/{total_edges} road edges fell outside the 90 active cells "
+                f"(assigned 25th-percentile fallback risk = {fallback_risk:.4f})."
+            )
+
+        # Build lightweight local simple DiGraph keeping best edge per (u, v) for Dijkstra (thread-safe!)
+        H = nx.DiGraph()
+        for (u, v, k), t_s in edge_time.items():
+            c_val = edge_cost[(u, v, k)]
+            if H.has_edge(u, v):
+                if t_s < H[u][v]["travel_time_s"]:
+                    H[u][v]["travel_time_s"] = t_s
+                    H[u][v]["fast_len"] = edge_len[(u, v, k)]
+                    H[u][v]["fast_risk"] = edge_risk[(u, v, k)]
+                if c_val < H[u][v]["risk_cost"]:
+                    H[u][v]["risk_cost"] = c_val
+                    H[u][v]["safe_len"] = edge_len[(u, v, k)]
+                    H[u][v]["safe_risk"] = edge_risk[(u, v, k)]
+                    H[u][v]["safe_time_s"] = t_s
+            else:
+                H.add_edge(
+                    u, v,
+                    travel_time_s=t_s,
+                    fast_len=edge_len[(u, v, k)],
+                    fast_risk=edge_risk[(u, v, k)],
+                    risk_cost=c_val,
+                    safe_len=edge_len[(u, v, k)],
+                    safe_risk=edge_risk[(u, v, k)],
+                    safe_time_s=t_s,
+                )
 
         try:
-            fast_path = nx.shortest_path(G, orig_node, dest_node, weight="travel_time_s")
-            safe_path = nx.shortest_path(G, orig_node, dest_node, weight="risk_cost")
+            fast_path = nx.shortest_path(H, orig_node, dest_node, weight="travel_time_s")
+            safe_path = nx.shortest_path(H, orig_node, dest_node, weight="risk_cost")
         except nx.NetworkXNoPath:
             return None
 
-        def _summarize_path(path: List[Any]) -> Dict[str, Any]:
+        def _summarize_path(path: List[Any], mode: str) -> Dict[str, Any]:
             coords = [(float(G.nodes[n]["y"]), float(G.nodes[n]["x"])) for n in path]
             total_len = 0.0
             total_time = 0.0
             risk_sum = 0.0
             for a, b in zip(path[:-1], path[1:]):
-                edata = min(G.get_edge_data(a, b).values(), key=lambda d: d.get("travel_time_s", 1e9))
-                ln = float(edata.get("length", 0.0))
+                edata = H[a][b]
+                ln = float(edata["fast_len"] if mode == "fast" else edata["safe_len"])
+                tt = float(edata["travel_time_s"] if mode == "fast" else edata["safe_time_s"])
+                rk = float(edata["fast_risk"] if mode == "fast" else edata["safe_risk"])
                 total_len += ln
-                total_time += float(edata.get("travel_time_s", 0.0))
-                risk_sum += float(edata.get("edge_risk", default_risk)) * ln
+                total_time += tt
+                risk_sum += rk * ln
             return {
                 "coords": coords,
                 "distance_km": round(total_len / 1000.0, 2),
@@ -452,8 +570,14 @@ class RiskAssessmentEngine:
             }
 
         return {
-            "fastest": _summarize_path(fast_path),
-            "safest": _summarize_path(safe_path),
+            "fastest": _summarize_path(fast_path, "fast"),
+            "safest": _summarize_path(safe_path, "safe"),
             "origin_name": str(orig_row["road_name"]),
             "dest_name": str(dest_row["road_name"]),
+            "timestamp_in_coverage": ts_in_coverage,
+            "uncovered_edges": uncovered_edges,
+            "fallback_speed_edges": fallback_speed_edges,
+            "total_edges": total_edges,
+            "fallback_risk_used": round(fallback_risk, 4),
+            "warnings": warnings,
         }
