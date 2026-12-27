@@ -1,0 +1,72 @@
+# =============================================================================
+# XAI-RoadRisk .gitignore
+# Excludes virtual environments, caches, secrets, logs, large datasets & models
+# =============================================================================
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+build/
+dist/
+*.egg-info/
+
+# Environment variables & secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*credentials*.json
+*secret*
+
+# OSMnx & temporary HTTP caches
+cache/
+.cache/
+*.tmp
+*.bak
+*.swp
+*~
+
+# Raw, external & processed datasets (reproducible via scripts/run_pipeline.py)
+# Keep lightweight JSON provenance/summary metadata tracked
+data/raw/*
+!data/raw/data_manifest.json
+data/external/*
+data/processed/*
+!data/processed/dataset_summary.json
+data/sample/*
+!data/sample/.gitkeep
+
+# Large trained model binaries (reproducible via scripts/run_pipeline.py)
+# Avoids committing 80MB+ random_forest.joblib; keeps small metrics/XAI outputs tracked
+outputs/models/*
+outputs/logs/*
+outputs/figures/*
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.joblib
+*.pkl
+
+# Streamlit local secrets/config
+.streamlit/secrets.toml
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

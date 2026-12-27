@@ -1,0 +1,148 @@
+project:
+  name: "Explainable Dynamic Road Accident Risk Assessment"
+  short_name: "XAI-RoadRisk"
+  version: "1.0.0"
+  seed: 42
+  study_area: "Chicago Downtown & Arterial Corridor (USA)"
+  study_area_note: >
+    Indian / Jammu & Kashmir microdata (e-DAR / iRAD) with exact GPS coordinates
+    and timestamps is restricted to government agencies. Publicly available Indian
+    datasets are aggregate district/state tables. Therefore, this framework uses
+    real, open Chicago Traffic Crashes (Socrata 85ca-t3if) enriched with hourly
+    Open-Meteo ERA5 weather reanalysis and OpenStreetMap (OSMnx) road topology.
+    A generic CSV/Parquet adapter is included for drop-in J&K/India microdata.
+
+paths:
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  external_dir: "data/external"
+  sample_dir: "data/sample"
+  models_dir: "outputs/models"
+  metrics_dir: "outputs/metrics"
+  figures_dir: "outputs/figures"
+  shap_dir: "outputs/shap"
+  logs_dir: "outputs/logs"
+
+data:
+  chicago_api_url: "https://data.cityofchicago.org/resource/85ca-t3if.json"
+  open_meteo_url: "https://historical-forecast-api.open-meteo.com/v1/forecast"
+  # Central Chicago bounding box (~12 km x 10 km high-density arterial network)
+  bbox:
+    lat_min: 41.83
+    lat_max: 41.94
+    lon_min: -87.72
+    lon_max: -87.60
+  # Date range for real crash + weather fetch (chronological 2 full years)
+  start_date: "2024-01-01"
+  end_date: "2025-12-31"
+  max_records: 80000
+  page_size: 10000
+  # Spatial grid resolution (degrees ~ 1.1 km N-S x 0.9 km E-W)
+  grid_lat_step: 0.011
+  grid_lon_step: 0.012
+  # Temporal resolution in hours for dynamic risk assessment
+  time_bucket_hours: 3
+  # Keep active grid cells with at least this many total crashes
+  min_cell_crashes: 25
+
+split:
+  # Strict chronological split (never shuffled, zero leakage)
+  train_frac: 0.70
+  val_frac: 0.15
+  test_frac: 0.15
+
+sequence:
+  # Lookback window length in time buckets (8 x 3h = 24 hours)
+  seq_len: 8
+  # Prediction horizon (next interval: 1 x 3h ahead)
+  horizon: 1
+  # Number of spatial grid neighbors for 2D/grid CNN input (3x3 patch)
+  spatial_patch: 3
+
+features:
+  permanent:
+    - road_density
+    - intersection_count
+    - traffic_signal_count
+    - avg_speed_limit
+    - major_road_ratio
+    - hist_cell_crash_rate
+    - hist_cell_hour_rate
+    - cell_lat_norm
+    - cell_lon_norm
+    - is_arterial_hub
+  temporary:
+    - rain_mm
+    - snowfall_cm
+    - visibility_m
+    - temperature_c
+    - wind_speed_kmh
+    - humidity_pct
+    - cloud_cover_pct
+    - is_dark
+    - is_freezing
+    - is_wet_or_icy
+    - hour_sin
+    - hour_cos
+    - dow_sin
+    - dow_cos
+    - is_weekend
+    - is_rush_hour
+    - lag_crash_1
+    - lag_crash_2
+    - lag_crash_4
+    - lag_crash_8
+    - rolling_crash_4
+    - rolling_crash_8
+    - neighbor_lag_crash_1
+    - neighbor_rolling_4
+
+risk:
+  # Risk score thresholds calibrated on validation probabilities / percentiles
+  low_threshold: 0.25
+  high_threshold: 0.55
+  surge_delta_threshold: 0.18
+  surge_ratio_threshold: 1.75
+  # Uncertainty (MC Dropout std) thresholds for confidence badges
+  confidence_high_max_std: 0.06
+  confidence_medium_max_std: 0.12
+  min_history_for_high_conf: 30
+
+model:
+  cnn_lstm_attn:
+    cnn_channels: 24
+    lstm_hidden: 64
+    lstm_layers: 2
+    attn_dim: 32
+    dropout: 0.30
+    batch_size: 256
+    epochs: 25
+    learning_rate: 0.001
+    weight_decay: 0.0001
+    patience: 6
+    mc_dropout_samples: 20
+    pos_weight_cap: 12.0
+  random_forest:
+    n_estimators: 200
+    max_depth: 12
+    min_samples_leaf: 5
+    class_weight: "balanced_subsample"
+    n_jobs: -1
+  xgboost:
+    n_estimators: 300
+    max_depth: 5
+    learning_rate: 0.05
+    subsample: 0.8
+    colsample_bytree: 0.8
+  logistic_regression:
+    C: 0.5
+    max_iter: 500
+    class_weight: "balanced"
+
+explainability:
+  shap_background_size: 150
+  shap_sample_size: 300
+  ig_steps: 24
+  stability_noise_std: 0.05
+  stability_samples: 30
+  faithfulness_samples: 50

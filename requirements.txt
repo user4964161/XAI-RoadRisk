@@ -1,0 +1,39 @@
+# Core numerical & data processing
+numpy>=1.26.0,<2.1.0
+pandas>=2.2.0,<2.3.0
+pyarrow>=15.0.0
+scipy>=1.12.0
+
+# Geospatial & road network
+geopandas>=1.0.0
+shapely>=2.0.0
+pyproj>=3.6.0
+osmnx>=1.9.0
+networkx>=3.2.0
+
+# Classical ML & boosting
+scikit-learn>=1.4.0
+xgboost>=2.0.0
+joblib>=1.3.0
+
+# Deep Learning (PyTorch with CUDA support for RTX 3050 4GB)
+torch>=2.3.0
+
+# Explainable AI
+shap>=0.45.0
+captum>=0.7.0
+
+# Visualization & Dashboard
+streamlit>=1.36.0
+folium>=0.17.0
+streamlit-folium>=0.22.0
+plotly>=5.22.0
+matplotlib>=3.8.0
+
+# HTTP, config & utilities
+requests>=2.31.0
+pyyaml>=6.0.1
+tqdm>=4.66.0
+
+# Testing
+pytest>=8.0.0
