@@ -1,0 +1,368 @@
+"""Dynamic risk inference engine, What-If simulator, surge detector, and risk-aware router."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+import joblib
+import numpy as np
+import pandas as pd
+import shap
+import torch
+
+from src.explainability.xai import (
+    FEATURE_LABELS,
+    compute_integrated_gradients_single,
+    decompose_permanent_vs_temporary,
+)
+from src.features.sequences import build_single_sample_tensors
+from src.models.cnn_lstm_attn import SpatioTemporalCNNLSTMAttention
+from src.utils.config import get_device, load_config, resolve_path
+from src.utils.logger import get_logger
+
+LOGGER = get_logger(__name__)
+
+
+def classify_risk_level(score: float, low_thr: float, high_thr: float) -> str:
+    if score >= high_thr:
+        return "HIGH"
+    if score >= low_thr:
+        return "MEDIUM"
+    return "LOW"
+
+
+def classify_confidence(mc_std: float, train_count: float, med_max: float, high_max: float, min_hist: float = 30.0) -> Tuple[str, str]:
+    """Return (confidence_badge, explanation_note) distinguishing confidence from accident probability."""
+    if train_count < min_hist:
+        return "LOW", f"Limited historical data ({int(train_count)} training crashes in sector). Treat risk estimate cautiously."
+    if mc_std <= high_max:
+        return "HIGH", f"Stable MC Dropout ensemble (σ = {mc_std:.4f}) backed by {int(train_count)} training crashes."
+    if mc_std <= med_max:
+        return "MEDIUM", f"Moderate predictive variance (σ = {mc_std:.4f}) across MC Dropout passes."
+    return "LOW", f"High epistemic uncertainty (σ = {mc_std:.4f}); conditions may be unusual or underrepresented."
+
+
+class RiskAssessmentEngine:
+    """Unified runtime engine powering dashboard live analysis, XAI, What-If, and routing."""
+
+    def __init__(self, cfg: Dict[str, Any] | None = None) -> None:
+        self.cfg = cfg or load_config()
+        self.device = get_device()
+
+        proc_dir = resolve_path(self.cfg, "processed_dir")
+        models_dir = resolve_path(self.cfg, "models_dir")
+        metrics_dir = resolve_path(self.cfg, "metrics_dir")
+        ext_dir = resolve_path(self.cfg, "external_dir")
+
+        self.panel = pd.read_parquet(proc_dir / "panel_dataset.parquet")
+        self.cell_meta = pd.read_parquet(proc_dir / "cell_metadata.parquet")
+        self.test_preds = pd.read_parquet(proc_dir / "test_predictions.parquet")
+
+        scaler_bundle = joblib.load(models_dir / "scaler.joblib")
+        self.scaler = scaler_bundle["scaler"]
+        self.feature_cols: List[str] = scaler_bundle["feature_cols"]
+        self.perm_features: List[str] = scaler_bundle["perm_features"]
+        self.temp_features: List[str] = scaler_bundle["temp_features"]
+
+        self.xgb_model = joblib.load(models_dir / "xgboost.joblib")
+        self.calibrator = joblib.load(models_dir / "dl_calibrator.joblib")
+        self.shap_explainer = shap.TreeExplainer(self.xgb_model)
+
+        ckpt = torch.load(models_dir / "cnn_lstm_attn.pt", map_location="cpu", weights_only=False)
+        self.seq_len = int(ckpt["seq_len"])
+        self.dl_model = SpatioTemporalCNNLSTMAttention(**ckpt["model_kwargs"])
+        self.dl_model.load_state_dict(ckpt["state_dict"])
+        self.dl_model.eval()
+        self.dl_model.to("cpu")  # Fast & deterministic for single-sample live UI / IG
+
+        with open(metrics_dir / "thresholds.json", "r", encoding="utf-8") as fh:
+            self.thresholds = json.load(fh)
+
+        self.cell_rc = self.cell_meta.set_index("cell_id")[["grid_r", "grid_c"]].to_dict("index")
+        self.graph_path = ext_dir / "chicago_drive.graphml"
+        self._graph_cache = None
+
+    def _calibrate(self, raw_prob: float) -> float:
+        p = float(np.clip(raw_prob, 1e-5, 1.0 - 1e-5))
+        logit = np.array([[np.log(p / (1.0 - p))]], dtype=np.float32)
+        return float(self.calibrator.predict_proba(logit)[0, 1])
+
+    def _build_spatial_patch(self, cell_id: str, target_time: pd.Timestamp) -> np.ndarray:
+        """Build 3x3 neighbor spatial tensor `[log1p(lag1), log1p(roll4), hist_rate]` at `target_time`."""
+        rc = self.cell_rc[cell_id]
+        r0, c0 = int(rc["grid_r"]), int(rc["grid_c"])
+        snap = self.panel[self.panel["time_bucket"] == target_time]
+        rc_lookup = snap.set_index(["grid_r", "grid_c"])[["lag_crash_1", "rolling_crash_4", "hist_cell_crash_rate"]]
+        patch = np.zeros((3, 3, 3), dtype=np.float32)
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                key = (r0 + dr, c0 + dc)
+                if key in rc_lookup.index:
+                    row = rc_lookup.loc[key]
+                    if isinstance(row, pd.DataFrame):
+                        row = row.iloc[0]
+                    patch[0, dr + 1, dc + 1] = float(np.log1p(row["lag_crash_1"]))
+                    patch[1, dr + 1, dc + 1] = float(np.log1p(row["rolling_crash_4"]))
+                    patch[2, dr + 1, dc + 1] = float(row["hist_cell_crash_rate"])
+        return patch
+
+    def predict_single(
+        self,
+        cell_id: str,
+        target_time: pd.Timestamp,
+        overrides: Dict[str, float] | None = None,
+        mc_samples: int = 20,
+    ) -> Dict[str, Any]:
+        """Run actual trained CNN-LSTM-Attention + MC Dropout + XGBoost for a cell & timestamp."""
+        panel_cell = self.panel[self.panel["cell_id"] == cell_id]
+        patch = self._build_spatial_patch(cell_id, target_time)
+        x_seq, x_sp = build_single_sample_tensors(
+            panel_cell, target_time, patch, self.feature_cols, self.scaler, seq_len=self.seq_len, feature_overrides=overrides
+        )
+
+        mc_out = self.dl_model.predict_proba_mc(
+            torch.from_numpy(x_seq),
+            torch.from_numpy(x_sp),
+            n_samples=mc_samples,
+        )
+        raw_prob = float(mc_out["mean_prob"][0])
+        mc_std = float(mc_out["std_prob"][0])
+        risk_score = self._calibrate(raw_prob)
+        risk_level = classify_risk_level(
+            risk_score,
+            float(self.thresholds["risk_low_threshold"]),
+            float(self.thresholds["risk_high_threshold"]),
+        )
+
+        # XGBoost prediction on latest timestep for transparent cross-model check
+        xgb_prob = float(self.xgb_model.predict_proba(x_seq[0, -1:, :])[0, 1])
+
+        cell_info = self.cell_meta[self.cell_meta["cell_id"] == cell_id].iloc[0]
+        train_cnt = float(cell_info.get("train_crash_count", 0))
+        conf_level, conf_note = classify_confidence(
+            mc_std,
+            train_cnt,
+            float(self.thresholds["mc_std_med_conf_max"]),
+            float(self.thresholds["mc_std_high_conf_max"]),
+            float(self.cfg["risk"]["min_history_for_high_conf"]),
+        )
+
+        return {
+            "cell_id": cell_id,
+            "road_name": str(cell_info["road_name"]),
+            "time_bucket": str(target_time),
+            "dl_prob_raw": raw_prob,
+            "risk_score": risk_score,
+            "risk_level": risk_level,
+            "mc_std": mc_std,
+            "ci_low": self._calibrate(float(mc_out["p05"][0])),
+            "ci_high": self._calibrate(float(mc_out["p95"][0])),
+            "xgb_prob": xgb_prob,
+            "confidence_level": conf_level,
+            "confidence_note": conf_note,
+            "attention_weights": mc_out["attention_weights"][0].tolist(),
+            "x_seq": x_seq,
+            "x_sp": x_sp,
+            "train_crash_count": int(train_cnt),
+        }
+
+    def explain_single(
+        self,
+        cell_id: str,
+        target_time: pd.Timestamp,
+        overrides: Dict[str, float] | None = None,
+        compute_ig: bool = True,
+        ig_steps: int = 20,
+    ) -> Dict[str, Any]:
+        """Return SHAP, Integrated Gradients, and Permanent vs Temporary decomposition for one prediction."""
+        pred = self.predict_single(cell_id, target_time, overrides=overrides, mc_samples=20)
+        x_last = pred["x_seq"][0, -1:, :]
+
+        # SHAP (exact TreeExplainer on XGBoost)
+        sv = self.shap_explainer.shap_values(x_last)
+        if isinstance(sv, list):
+            sv = sv[1]
+        sv = np.asarray(sv[0], dtype=np.float32)
+
+        raw_row = self.panel[(self.panel["cell_id"] == cell_id) & (self.panel["time_bucket"] == target_time)].iloc[0].copy()
+        if overrides:
+            for k, v in overrides.items():
+                if k in raw_row.index:
+                    raw_row[k] = v
+
+        shap_df = pd.DataFrame(
+            {
+                "feature": self.feature_cols,
+                "label": [FEATURE_LABELS.get(f, f) for f in self.feature_cols],
+                "group": ["Permanent" if f in self.perm_features else "Temporary" for f in self.feature_cols],
+                "raw_value": [float(raw_row[f]) if f in raw_row.index else 0.0 for f in self.feature_cols],
+                "shap_value": sv,
+                "abs_shap": np.abs(sv),
+            }
+        ).sort_values("abs_shap", ascending=False).reset_index(drop=True)
+
+        decomp_shap = decompose_permanent_vs_temporary(sv, self.feature_cols, self.perm_features, self.temp_features)
+
+        result: Dict[str, Any] = {
+            "prediction": {k: v for k, v in pred.items() if k not in {"x_seq", "x_sp"}},
+            "shap_table": shap_df,
+            "decomposition_shap": decomp_shap,
+            "raw_context": raw_row.to_dict(),
+        }
+
+        if compute_ig:
+            ig_feat, ig_time = compute_integrated_gradients_single(
+                self.dl_model, pred["x_seq"], pred["x_sp"], steps=ig_steps, device="cpu"
+            )
+            ig_df = pd.DataFrame(
+                {
+                    "feature": self.feature_cols,
+                    "label": [FEATURE_LABELS.get(f, f) for f in self.feature_cols],
+                    "group": ["Permanent" if f in self.perm_features else "Temporary" for f in self.feature_cols],
+                    "ig_value": ig_feat,
+                    "abs_ig": np.abs(ig_feat),
+                }
+            ).sort_values("abs_ig", ascending=False).reset_index(drop=True)
+            result["ig_table"] = ig_df
+            result["ig_time_matrix"] = ig_time
+            result["decomposition_ig"] = decompose_permanent_vs_temporary(ig_feat, self.feature_cols, self.perm_features, self.temp_features)
+
+        return result
+
+    def run_what_if(
+        self,
+        cell_id: str,
+        target_time: pd.Timestamp,
+        rain_mm: float,
+        visibility_m: float,
+        temperature_c: float,
+        wind_speed_kmh: float,
+        hour: int,
+        dow: int,
+    ) -> Dict[str, Any]:
+        """Run actual trained CNN-LSTM-Attention before & after environmental/temporal changes."""
+        base_pred = self.predict_single(cell_id, target_time, overrides=None, mc_samples=20)
+        raw_row = self.panel[(self.panel["cell_id"] == cell_id) & (self.panel["time_bucket"] == target_time)].iloc[0]
+
+        snow_est = max(0.0, rain_mm * 0.6) if temperature_c <= 0.5 else 0.0
+        is_freezing = 1.0 if temperature_c <= 0.5 else 0.0
+        is_wet_or_icy = 1.0 if (rain_mm > 0.2 or snow_est > 0.05) else 0.0
+        month = int(target_time.month)
+        sunrise = [7.3, 6.8, 7.0, 6.2, 5.5, 5.3, 5.5, 6.0, 6.5, 7.1, 6.7, 7.2][month - 1]
+        sunset = [16.8, 17.4, 18.9, 19.6, 20.1, 20.5, 20.4, 19.8, 19.0, 18.1, 16.6, 16.4][month - 1]
+        is_dark = 1.0 if (hour < sunrise or hour >= sunset) else 0.0
+        is_weekend = 1.0 if dow >= 5 else 0.0
+        is_rush = 1.0 if (hour in (6, 9, 15, 18) and dow < 5) else 0.0
+
+        overrides = {
+            "rain_mm": float(rain_mm),
+            "snowfall_cm": float(snow_est),
+            "visibility_m": float(visibility_m),
+            "temperature_c": float(temperature_c),
+            "wind_speed_kmh": float(wind_speed_kmh),
+            "is_freezing": is_freezing,
+            "is_wet_or_icy": is_wet_or_icy,
+            "is_dark": is_dark,
+            "hour_sin": float(np.sin(2.0 * np.pi * hour / 24.0)),
+            "hour_cos": float(np.cos(2.0 * np.pi * hour / 24.0)),
+            "dow_sin": float(np.sin(2.0 * np.pi * dow / 7.0)),
+            "dow_cos": float(np.cos(2.0 * np.pi * dow / 7.0)),
+            "is_weekend": is_weekend,
+            "is_rush_hour": is_rush,
+        }
+        sim_pred = self.predict_single(cell_id, target_time, overrides=overrides, mc_samples=20)
+        return {
+            "baseline": {k: v for k, v in base_pred.items() if k not in {"x_seq", "x_sp"}},
+            "simulated": {k: v for k, v in sim_pred.items() if k not in {"x_seq", "x_sp"}},
+            "delta_score": float(sim_pred["risk_score"] - base_pred["risk_score"]),
+            "delta_raw_prob": float(sim_pred["dl_prob_raw"] - base_pred["dl_prob_raw"]),
+            "delta_xgb_prob": float(sim_pred["xgb_prob"] - base_pred["xgb_prob"]),
+            "baseline_env": {
+                "rain_mm": float(raw_row["rain_mm"]),
+                "visibility_m": float(raw_row["visibility_m"]),
+                "temperature_c": float(raw_row["temperature_c"]),
+                "wind_speed_kmh": float(raw_row["wind_speed_kmh"]),
+                "hour": int(raw_row["hour"]),
+                "dow": int(raw_row["dow"]),
+                "is_dark": float(raw_row["is_dark"]),
+            },
+            "simulated_env": overrides,
+        }
+
+    def compare_routes(
+        self,
+        origin_cell: str,
+        dest_cell: str,
+        target_time: pd.Timestamp,
+        risk_weight: float = 3.0,
+    ) -> Dict[str, Any] | None:
+        """Optional advanced module: compare fastest vs risk-aware route on real OSMnx drive graph."""
+        if not self.graph_path.exists():
+            return None
+        import networkx as nx
+        import osmnx as ox
+
+        if self._graph_cache is None:
+            self._graph_cache = ox.load_graphml(self.graph_path)
+        G = self._graph_cache
+
+        orig_row = self.cell_meta[self.cell_meta["cell_id"] == origin_cell].iloc[0]
+        dest_row = self.cell_meta[self.cell_meta["cell_id"] == dest_cell].iloc[0]
+        orig_node = ox.distance.nearest_nodes(G, float(orig_row["lon_center"]), float(orig_row["lat_center"]))
+        dest_node = ox.distance.nearest_nodes(G, float(dest_row["lon_center"]), float(dest_row["lat_center"]))
+        if orig_node == dest_node:
+            return None
+
+        # Lookup predicted risk per grid cell at target_time
+        snap = self.test_preds[self.test_preds["time_bucket"] == target_time]
+        risk_map = snap.set_index("cell_id")["dl_risk_score"].to_dict()
+        bbox = self.cfg["data"]["bbox"]
+        lat_s = float(self.cfg["data"]["grid_lat_step"])
+        lon_s = float(self.cfg["data"]["grid_lon_step"])
+        default_risk = float(np.mean(list(risk_map.values()))) if risk_map else 0.1
+
+        # Compute travel time and risk-penalized cost per edge
+        for u, v, k, data in G.edges(keys=True, data=True):
+            length_m = float(data.get("length", 50.0))
+            travel_s = length_m / 11.1  # ~40 km/h urban arterial baseline
+            nu = G.nodes[u]
+            r = int(np.floor((float(nu["y"]) - bbox["lat_min"]) / lat_s))
+            c = int(np.floor((float(nu["x"]) - bbox["lon_min"]) / lon_s))
+            cid = f"{r}_{c}"
+            cell_risk = float(risk_map.get(cid, default_risk))
+            data["travel_time_s"] = travel_s
+            data["edge_risk"] = cell_risk
+            data["risk_cost"] = travel_s * (1.0 + risk_weight * cell_risk)
+
+        try:
+            fast_path = nx.shortest_path(G, orig_node, dest_node, weight="travel_time_s")
+            safe_path = nx.shortest_path(G, orig_node, dest_node, weight="risk_cost")
+        except nx.NetworkXNoPath:
+            return None
+
+        def _summarize_path(path: List[Any]) -> Dict[str, Any]:
+            coords = [(float(G.nodes[n]["y"]), float(G.nodes[n]["x"])) for n in path]
+            total_len = 0.0
+            total_time = 0.0
+            risk_sum = 0.0
+            for a, b in zip(path[:-1], path[1:]):
+                edata = min(G.get_edge_data(a, b).values(), key=lambda d: d.get("travel_time_s", 1e9))
+                ln = float(edata.get("length", 0.0))
+                total_len += ln
+                total_time += float(edata.get("travel_time_s", 0.0))
+                risk_sum += float(edata.get("edge_risk", default_risk)) * ln
+            return {
+                "coords": coords,
+                "distance_km": round(total_len / 1000.0, 2),
+                "travel_min": round(total_time / 60.0, 1),
+                "avg_risk": round(risk_sum / max(total_len, 1.0), 4),
+            }
+
+        return {
+            "fastest": _summarize_path(fast_path),
+            "safest": _summarize_path(safe_path),
+            "origin_name": str(orig_row["road_name"]),
+            "dest_name": str(dest_row["road_name"]),
+        }

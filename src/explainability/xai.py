@@ -1,0 +1,351 @@
+"""Explainable AI engine: SHAP, Captum Integrated Gradients, Faithfulness & Stability tests.
+
+Provides:
+1. Global & local SHAP explanations via `shap.TreeExplainer` on the trained XGBoost model
+   (fast, exact Shapley values across all permanent & temporary features).
+2. Local & sequence-level Integrated Gradients via `captum.attr.IntegratedGradients` on the
+   trained PyTorch `SpatioTemporalCNNLSTMAttention` model (with graceful custom IG fallback
+   if Captum cuDNN backward constraints occur).
+3. Permanent vs Temporary Risk Decomposition (sum of |attribution| and signed net contribution).
+4. Explainability Validation Tests:
+   - Faithfulness (feature deletion drop in predicted risk when top-k vs random features are masked).
+   - Stability (Spearman rank correlation of attributions under small Gaussian input noise).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, Tuple
+
+import joblib
+import numpy as np
+import pandas as pd
+import shap
+import torch
+from scipy.stats import spearmanr
+
+from src.features.sequences import build_spatiotemporal_tensors
+from src.models.cnn_lstm_attn import SpatioTemporalCNNLSTMAttention
+from src.utils.config import get_device, load_config, resolve_path
+from src.utils.logger import get_logger
+
+LOGGER = get_logger(__name__)
+
+# Human-readable display names for dashboard explanations
+FEATURE_LABELS: Dict[str, str] = {
+    "road_density": "Road Density (km/km²)",
+    "intersection_count": "Intersection Count",
+    "traffic_signal_count": "Traffic Signal Count",
+    "avg_speed_limit": "Avg Speed Limit (km/h)",
+    "major_road_ratio": "Major Arterial Ratio",
+    "hist_cell_crash_rate": "Historical Cell Crash Rate",
+    "hist_cell_hour_rate": "Historical Cell×Hour Rate",
+    "cell_lat_norm": "Latitude Position",
+    "cell_lon_norm": "Longitude Position",
+    "is_arterial_hub": "Major Arterial Hub",
+    "rain_mm": "Rainfall (mm / 3h)",
+    "snowfall_cm": "Snowfall (cm / 3h)",
+    "visibility_m": "Visibility (m)",
+    "temperature_c": "Temperature (°C)",
+    "wind_speed_kmh": "Wind Speed (km/h)",
+    "humidity_pct": "Relative Humidity (%)",
+    "cloud_cover_pct": "Cloud Cover (%)",
+    "is_dark": "Darkness / Nighttime",
+    "is_freezing": "Freezing Condition (≤0.5°C)",
+    "is_wet_or_icy": "Wet / Icy Road Risk",
+    "hour_sin": "Time of Day (sin)",
+    "hour_cos": "Time of Day (cos)",
+    "dow_sin": "Day of Week (sin)",
+    "dow_cos": "Day of Week (cos)",
+    "is_weekend": "Weekend Indicator",
+    "is_rush_hour": "Peak Rush Hour",
+    "lag_crash_1": "Crashes (Prev 3h)",
+    "lag_crash_2": "Crashes (6h Ago)",
+    "lag_crash_4": "Crashes (12h Ago)",
+    "lag_crash_8": "Crashes (24h Ago)",
+    "rolling_crash_4": "Rolling Crashes (12h)",
+    "rolling_crash_8": "Rolling Crashes (24h)",
+    "neighbor_lag_crash_1": "Neighbor Crashes (Prev 3h)",
+    "neighbor_rolling_4": "Neighbor Rolling Crashes (12h)",
+}
+
+
+def compute_integrated_gradients_single(
+    model: SpatioTemporalCNNLSTMAttention,
+    x_seq: np.ndarray,
+    x_spatial: np.ndarray,
+    steps: int = 24,
+    device: str = "cpu",
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute Integrated Gradients attribution over the sequence `(T, F)` for a single prediction.
+
+    Returns:
+        (feat_attr, time_feat_attr):
+        - `feat_attr`: shape `(F,)` summed across timesteps (signed attribution in logit space).
+        - `time_feat_attr`: shape `(T, F)` signed attribution matrix.
+    """
+    model.eval()
+    # Disable cuDNN RNN backward error in eval mode by running IG on CPU safely when needed
+    run_device = "cpu"
+    model_cpu = model.to(run_device)
+
+    x_t = torch.from_numpy(x_seq.astype(np.float32)).to(run_device)
+    sp_t = torch.from_numpy(x_spatial.astype(np.float32)).to(run_device)
+    baseline = torch.zeros_like(x_t)
+
+    try:
+        from captum.attr import IntegratedGradients
+
+        def _forward_fn(seq_in: torch.Tensor) -> torch.Tensor:
+            sp_rep = sp_t.expand(seq_in.size(0), -1, -1, -1)
+            return model_cpu(seq_in, sp_rep)
+
+        ig = IntegratedGradients(_forward_fn)
+        attr = ig.attribute(x_t, baselines=baseline, n_steps=steps, internal_batch_size=min(steps, 16))
+        attr_np = attr.squeeze(0).detach().cpu().numpy().astype(np.float32)
+    except Exception as exc:
+        LOGGER.warning("Captum IG fallback triggered (%s); using Riemann-sum IG.", exc)
+        # Clean Riemann-sum Integrated Gradients fallback
+        total_grad = torch.zeros_like(x_t)
+        for alpha in np.linspace(0.0, 1.0, steps, endpoint=False) + 0.5 / steps:
+            inp = (baseline + float(alpha) * (x_t - baseline)).detach().requires_grad_(True)
+            out = model_cpu(inp, sp_t).sum()
+            grad = torch.autograd.grad(out, inp)[0]
+            total_grad += grad.detach()
+        attr_np = (((x_t - baseline) * total_grad / steps).squeeze(0).cpu().numpy()).astype(np.float32)
+
+    if device != "cpu":
+        model.to(device)
+
+    feat_attr = attr_np.sum(axis=0)
+    return feat_attr, attr_np
+
+
+def decompose_permanent_vs_temporary(
+    attributions: np.ndarray,
+    feature_cols: List[str],
+    perm_features: List[str],
+    temp_features: List[str],
+) -> Dict[str, float]:
+    """Separate signed and absolute attribution mass into Permanent vs Temporary factors."""
+    perm_idx = [feature_cols.index(f) for f in perm_features if f in feature_cols]
+    temp_idx = [feature_cols.index(f) for f in temp_features if f in feature_cols]
+
+    perm_abs = float(np.abs(attributions[perm_idx]).sum())
+    temp_abs = float(np.abs(attributions[temp_idx]).sum())
+    total_abs = max(perm_abs + temp_abs, 1e-8)
+
+    return {
+        "permanent_pct": round(100.0 * perm_abs / total_abs, 2),
+        "temporary_pct": round(100.0 * temp_abs / total_abs, 2),
+        "permanent_signed": round(float(attributions[perm_idx].sum()), 5),
+        "temporary_signed": round(float(attributions[temp_idx].sum()), 5),
+        "permanent_abs": round(perm_abs, 5),
+        "temporary_abs": round(temp_abs, 5),
+    }
+
+
+def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    """Generate and persist SHAP values, IG validation, faithfulness, and stability metrics."""
+    cfg = cfg or load_config()
+    seed = int(cfg["project"]["seed"])
+    rng = np.random.default_rng(seed)
+
+    proc_dir = resolve_path(cfg, "processed_dir")
+    models_dir = resolve_path(cfg, "models_dir")
+    shap_dir = resolve_path(cfg, "shap_dir")
+    metrics_dir = resolve_path(cfg, "metrics_dir")
+
+    panel = pd.read_parquet(proc_dir / "panel_dataset.parquet")
+    cell_meta = pd.read_parquet(proc_dir / "cell_metadata.parquet")
+    scaler_bundle = joblib.load(models_dir / "scaler.joblib")
+    scaler = scaler_bundle["scaler"]
+    feature_cols: List[str] = scaler_bundle["feature_cols"]
+    perm_features: List[str] = scaler_bundle["perm_features"]
+    temp_features: List[str] = scaler_bundle["temp_features"]
+    seq_len = int(cfg["sequence"]["seq_len"])
+
+    tensors = build_spatiotemporal_tensors(panel, cell_meta, feature_cols, scaler, seq_len=seq_len)
+    te_idx = np.where(tensors.split == "test")[0]
+
+    # Sample representative test instances (stratified to include high-risk cases!)
+    sample_size = min(int(cfg["explainability"]["shap_sample_size"]), len(te_idx))
+    pos_te = te_idx[tensors.y[te_idx] == 1]
+    neg_te = te_idx[tensors.y[te_idx] == 0]
+    n_pos = min(sample_size // 2, len(pos_te))
+    n_neg = min(sample_size - n_pos, len(neg_te))
+    chosen_idx = np.concatenate([
+        rng.choice(pos_te, size=n_pos, replace=False),
+        rng.choice(neg_te, size=n_neg, replace=False),
+    ])
+    rng.shuffle(chosen_idx)
+
+    # 1. SHAP TreeExplainer on trained XGBoost
+    LOGGER.info("Computing SHAP values (TreeExplainer on XGBoost) for %d test samples...", len(chosen_idx))
+    xgb_model = joblib.load(models_dir / "xgboost.joblib")
+    explainer = shap.TreeExplainer(xgb_model)
+    X_sample = tensors.flat_X[chosen_idx]
+    shap_vals = explainer.shap_values(X_sample)
+    if isinstance(shap_vals, list):
+        shap_vals = shap_vals[1]
+    shap_vals = np.asarray(shap_vals, dtype=np.float32)
+
+    base_val = explainer.expected_value
+    if isinstance(base_val, (list, np.ndarray)):
+        base_val = float(np.asarray(base_val).ravel()[-1])
+    else:
+        base_val = float(base_val)
+
+    # Save global SHAP summary dataframe
+    mean_abs = np.abs(shap_vals).mean(axis=0)
+    mean_signed = shap_vals.mean(axis=0)
+    summary_df = pd.DataFrame(
+        {
+            "feature": feature_cols,
+            "label": [FEATURE_LABELS.get(f, f) for f in feature_cols],
+            "group": ["Permanent" if f in perm_features else "Temporary" for f in feature_cols],
+            "mean_abs_shap": mean_abs,
+            "mean_signed_shap": mean_signed,
+        }
+    ).sort_values("mean_abs_shap", ascending=False).reset_index(drop=True)
+    summary_df.to_csv(shap_dir / "shap_global_importance.csv", index=False)
+
+    # Save sample-level SHAP bundle for interactive beeswarm / waterfall / dependence charts
+    np.savez_compressed(
+        shap_dir / "shap_sample_bundle.npz",
+        shap_values=shap_vals,
+        X_scaled=X_sample,
+        y_true=tensors.y[chosen_idx],
+        base_value=np.array([base_val], dtype=np.float32),
+        feature_cols=np.array(feature_cols),
+        cell_ids=tensors.cell_ids[chosen_idx].astype(str),
+        timestamps=tensors.timestamps[chosen_idx].astype(str),
+    )
+
+    # Global Permanent vs Temporary breakdown
+    global_decomp = decompose_permanent_vs_temporary(mean_abs, feature_cols, perm_features, temp_features)
+    LOGGER.info("Global attribution split -> Permanent: %.1f%% | Temporary: %.1f%%", global_decomp["permanent_pct"], global_decomp["temporary_pct"])
+
+    # 2. Integrated Gradients on trained PyTorch CNN-LSTM-Attention
+    LOGGER.info("Computing Integrated Gradients & faithfulness/stability validation on CNN-LSTM-Attention...")
+    ckpt = torch.load(models_dir / "cnn_lstm_attn.pt", map_location="cpu", weights_only=False)
+    dl_model = SpatioTemporalCNNLSTMAttention(**ckpt["model_kwargs"])
+    dl_model.load_state_dict(ckpt["state_dict"])
+    dl_model.eval()
+
+    ig_steps = int(cfg["explainability"]["ig_steps"])
+    n_ig = min(40, len(chosen_idx))
+    ig_idx = chosen_idx[:n_ig]
+    ig_feat_attrs = []
+    ig_time_attrs = []
+    for idx in ig_idx:
+        fa, ta = compute_integrated_gradients_single(
+            dl_model,
+            tensors.X_seq[idx : idx + 1],
+            tensors.X_spatial[idx : idx + 1],
+            steps=ig_steps,
+            device="cpu",
+        )
+        ig_feat_attrs.append(fa)
+        ig_time_attrs.append(ta)
+
+    ig_feat_arr = np.stack(ig_feat_attrs, axis=0)      # (n_ig, F)
+    ig_time_arr = np.stack(ig_time_attrs, axis=0)      # (n_ig, T, F)
+    ig_global_df = pd.DataFrame(
+        {
+            "feature": feature_cols,
+            "label": [FEATURE_LABELS.get(f, f) for f in feature_cols],
+            "group": ["Permanent" if f in perm_features else "Temporary" for f in feature_cols],
+            "mean_abs_ig": np.abs(ig_feat_arr).mean(axis=0),
+            "mean_signed_ig": ig_feat_arr.mean(axis=0),
+        }
+    ).sort_values("mean_abs_ig", ascending=False).reset_index(drop=True)
+    ig_global_df.to_csv(shap_dir / "ig_global_importance.csv", index=False)
+
+    # Save IG temporal heatmap average (T x F)
+    np.save(shap_dir / "ig_temporal_mean_abs.npy", np.abs(ig_time_arr).mean(axis=0))
+
+    # 3. Faithfulness Test (Top-k Deletion Drop vs Random Deletion Drop on XGBoost + DL)
+    faith_n = min(int(cfg["explainability"]["faithfulness_samples"]), len(chosen_idx))
+    top_k = 5
+    base_probs_xgb = xgb_model.predict_proba(X_sample[:faith_n])[:, 1]
+    topk_drops = []
+    rand_drops = []
+    for i in range(faith_n):
+        order = np.argsort(-np.abs(shap_vals[i]))
+        top_feats = order[:top_k]
+        rand_feats = rng.choice(len(feature_cols), size=top_k, replace=False)
+
+        x_top = X_sample[i : i + 1].copy()
+        x_top[0, top_feats] = 0.0  # Mean (scaled=0) baseline masking
+        x_rnd = X_sample[i : i + 1].copy()
+        x_rnd[0, rand_feats] = 0.0
+
+        p_top = float(xgb_model.predict_proba(x_top)[0, 1])
+        p_rnd = float(xgb_model.predict_proba(x_rnd)[0, 1])
+        topk_drops.append(abs(float(base_probs_xgb[i]) - p_top))
+        rand_drops.append(abs(float(base_probs_xgb[i]) - p_rnd))
+
+    # DL Integrated Gradients Faithfulness Test
+    dl_topk_drops, dl_rand_drops = [], []
+    with torch.no_grad():
+        for i in range(min(30, len(ig_idx))):
+            idx = ig_idx[i]
+            bx = torch.from_numpy(tensors.X_seq[idx : idx + 1])
+            bsp = torch.from_numpy(tensors.X_spatial[idx : idx + 1])
+            p0 = float(torch.sigmoid(dl_model(bx, bsp)).item())
+
+            order = np.argsort(-np.abs(ig_feat_arr[i]))
+            top_feats = order[:top_k]
+            rand_feats = rng.choice(len(feature_cols), size=top_k, replace=False)
+
+            bx_top = bx.clone()
+            bx_top[:, :, top_feats] = 0.0
+            bx_rnd = bx.clone()
+            bx_rnd[:, :, rand_feats] = 0.0
+
+            p_top = float(torch.sigmoid(dl_model(bx_top, bsp)).item())
+            p_rnd = float(torch.sigmoid(dl_model(bx_rnd, bsp)).item())
+            dl_topk_drops.append(abs(p0 - p_top))
+            dl_rand_drops.append(abs(p0 - p_rnd))
+
+    # 4. Stability Test (Spearman correlation of SHAP under small Gaussian noise)
+    stab_n = min(int(cfg["explainability"]["stability_samples"]), len(chosen_idx))
+    noise_std = float(cfg["explainability"]["stability_noise_std"])
+    X_noisy = X_sample[:stab_n] + rng.normal(0.0, noise_std, size=X_sample[:stab_n].shape).astype(np.float32)
+    shap_noisy = explainer.shap_values(X_noisy)
+    if isinstance(shap_noisy, list):
+        shap_noisy = shap_noisy[1]
+    corrs = []
+    for i in range(stab_n):
+        c, _ = spearmanr(shap_vals[i], shap_noisy[i])
+        if np.isfinite(c):
+            corrs.append(float(c))
+
+    # Agreement between SHAP (XGBoost) and Integrated Gradients (CNN-LSTM-Attention) global rankings
+    merged_ranks = summary_df[["feature", "mean_abs_shap"]].merge(ig_global_df[["feature", "mean_abs_ig"]], on="feature")
+    cross_corr, _ = spearmanr(merged_ranks["mean_abs_shap"], merged_ranks["mean_abs_ig"])
+
+    validation_metrics = {
+        "shap_faithfulness_topk_prob_shift": round(float(np.mean(topk_drops)), 4),
+        "shap_faithfulness_random_prob_shift": round(float(np.mean(rand_drops)), 4),
+        "shap_faithfulness_ratio": round(float(np.mean(topk_drops) / max(np.mean(rand_drops), 1e-6)), 2),
+        "ig_faithfulness_topk_prob_shift": round(float(np.mean(dl_topk_drops)), 4),
+        "ig_faithfulness_random_prob_shift": round(float(np.mean(dl_rand_drops)), 4),
+        "ig_faithfulness_ratio": round(float(np.mean(dl_topk_drops) / max(np.mean(dl_rand_drops), 1e-6)), 2),
+        "shap_stability_spearman_mean": round(float(np.mean(corrs)), 4),
+        "shap_stability_spearman_std": round(float(np.std(corrs)), 4),
+        "shap_ig_global_rank_agreement": round(float(cross_corr) if np.isfinite(cross_corr) else 0.0, 4),
+        "global_decomposition": global_decomp,
+        "noise_std_tested": noise_std,
+        "top_k_masked": top_k,
+    }
+    with open(metrics_dir / "xai_validation.json", "w", encoding="utf-8") as fh:
+        json.dump(validation_metrics, fh, indent=2)
+
+    LOGGER.info("XAI Validation complete: %s", validation_metrics)
+    return validation_metrics
+
+
+if __name__ == "__main__":
+    run_explainability_pipeline()

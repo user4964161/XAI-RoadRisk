@@ -1,0 +1,35 @@
+feature,label,group,mean_abs_ig,mean_signed_ig
+hour_sin,Time of Day (sin),Temporary,1.7834587,0.84731734
+hist_cell_crash_rate,Historical Cell Crash Rate,Permanent,1.5328424,0.2315708
+dow_sin,Day of Week (sin),Temporary,0.67052543,0.2893473
+is_weekend,Weekend Indicator,Temporary,0.6247854,-0.08559068
+dow_cos,Day of Week (cos),Temporary,0.6136499,0.15382421
+hour_cos,Time of Day (cos),Temporary,0.52656186,0.08020638
+is_rush_hour,Peak Rush Hour,Temporary,0.46082956,0.34120157
+is_dark,Darkness / Nighttime,Temporary,0.42759004,-0.29789606
+temperature_c,Temperature (°C),Temporary,0.31742117,-0.09084082
+cell_lon_norm,Longitude Position,Permanent,0.31738913,0.10722438
+cell_lat_norm,Latitude Position,Permanent,0.30867794,0.02645352
+is_arterial_hub,Major Arterial Hub,Permanent,0.30685648,-0.16505407
+neighbor_rolling_4,Neighbor Rolling Crashes (12h),Temporary,0.2953305,0.045721892
+hist_cell_hour_rate,Historical Cell×Hour Rate,Permanent,0.28682834,-0.11207453
+cloud_cover_pct,Cloud Cover (%),Temporary,0.22912896,-0.11745957
+rolling_crash_4,Rolling Crashes (12h),Temporary,0.22777514,0.018659836
+is_freezing,Freezing Condition (≤0.5°C),Temporary,0.21615481,0.06811043
+major_road_ratio,Major Arterial Ratio,Permanent,0.20050375,-0.01022749
+road_density,Road Density (km/km²),Permanent,0.19400008,-0.003930236
+rolling_crash_8,Rolling Crashes (24h),Temporary,0.1889813,0.018837266
+visibility_m,Visibility (m),Temporary,0.18753588,0.09270043
+avg_speed_limit,Avg Speed Limit (km/h),Permanent,0.16784021,-0.08964748
+intersection_count,Intersection Count,Permanent,0.16273597,0.043297477
+humidity_pct,Relative Humidity (%),Temporary,0.16053213,-0.012574668
+is_wet_or_icy,Wet / Icy Road Risk,Temporary,0.14962164,0.024017233
+wind_speed_kmh,Wind Speed (km/h),Temporary,0.13657549,-0.0142720165
+snowfall_cm,Snowfall (cm / 3h),Temporary,0.13588938,-0.098689005
+lag_crash_8,Crashes (24h Ago),Temporary,0.12333946,0.052478183
+traffic_signal_count,Traffic Signal Count,Permanent,0.118134394,0.014231803
+neighbor_lag_crash_1,Neighbor Crashes (Prev 3h),Temporary,0.11174105,0.028383926
+lag_crash_4,Crashes (12h Ago),Temporary,0.07059477,0.006185009
+lag_crash_1,Crashes (Prev 3h),Temporary,0.06742372,0.0017118516
+lag_crash_2,Crashes (6h Ago),Temporary,0.056331784,-0.010054736
+rain_mm,Rainfall (mm / 3h),Temporary,0.025008962,-0.000270751
