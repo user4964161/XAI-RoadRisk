@@ -304,3 +304,26 @@ Built a complete, modular, tested, end-to-end research platform powered by real 
 ### Tests & Verification
 - Full `pytest -v` (`23` tests) and `9/9` Streamlit `AppTest` sweep run immediately prior to local commit.
 - Git status: *committed locally on `fix/p2-reproducibility-routing` only; not pushed or merged*.
+
+---
+
+## Entry #009 — F-10 Uncovered-Edge Fallback Correction (`p25 → p75` Prior & No Silent Zero Risk)
+
+- **Timestamp:** `2026-12-27 20:37 IST`
+- **User Prompt Summary:** Correct the F-10 uncovered-edge risk fallback from optimistic `p25` to conservative upper-quartile **`p75`** risk prior (not measured risk), handle empty/out-of-coverage timestamps explicitly without silently assigning `0.0` risk, add 4 targeted regression tests, verify the 5 Chicago OD pairs, update docs, run full pytest + 9-page AppTests, and **do not commit or push** yet (preserving commit `6df9b05`).
+
+### Before
+- `compare_routes()` assigned `p25` (`quantile(..., 0.25)`) to uncovered edges — an **optimistic** low-risk bias when higher `dl_risk_score` means higher accident risk.
+- Out-of-coverage timestamps silently assigned `fallback_risk = 0.0` and returned a `safest` path with `avg_risk = 0.0`.
+
+### After
+- Changed in-coverage uncovered-edge fallback to **`p75` (`quantile(..., 0.75)`)**, explicitly documented as a conservative upper-quartile risk prior for unmodeled edges (not measured risk), and exposed `fallback_risk_method = "p75_upper_quartile_prior"`.
+- Changed out-of-coverage/empty timestamps to `fallback_risk_used = None`, `fallback_risk_method = "unavailable_no_coverage"`, `safest = None`, `fastest["avg_risk"] = None`, with an explicit warning — zero risk is never silently assigned. Updated dashboard map/KPI card to handle `safest = None` cleanly.
+- Verified synthetic graph shortcut test (unmodeled 200 m shortcut receives `p75` and does not beat modeled 220 m low-risk path) and full-coverage graph test (`uncovered_edges == 0`).
+- Verified all 5 existing Chicago OD pairs (`5_7→6_8`, `4_7→7_3`, `5_8→7_5`, `3_8→4_8`, `5_7→3_8`) produced **0 path changes** (`uncov_edges = 0` on all 5, expected since the 5 uncovered edges are a dead-end Museum Campus loop).
+
+### Files Modified
+- `src/risk/engine.py`, `dashboard/components/charts.py`, `dashboard/pages_views/monitoring.py`, `tests/test_p2_remediation.py`, `README.md`, `P2_REMEDIATION_REPORT.md`, `PROJECT_CHANGES_REPORT.md` (appended Entry #009 only; all prior entries preserved)
+
+### Tests & Verification
+- Full `pytest -v` (`24` tests) and `9/9` dashboard `AppTest` sweep executed; commit `6df9b05` preserved untouched; changes left uncommitted for review.

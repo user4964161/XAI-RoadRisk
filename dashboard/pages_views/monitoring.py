@@ -267,20 +267,28 @@ def render_live_monitoring_page(bundle: Dict[str, Any], theme: str) -> None:
                     st.warning("OSMnx road graph not available or no connected path found between selected sectors.")
                 else:
                     r1, r2 = st.columns(2)
+                    fast_risk_txt = f"{res['fastest']['avg_risk']:.1%}" if res["fastest"]["avg_risk"] is not None else "N/A (no coverage)"
                     with r1:
                         render_kpi_card(
                             "Fastest Route (Orange)",
                             f"{res['fastest']['travel_min']:.1f} min",
-                            f"{res['fastest']['distance_km']:.2f} km • Avg Risk: {res['fastest']['avg_risk']:.1%}",
+                            f"{res['fastest']['distance_km']:.2f} km • Avg Risk: {fast_risk_txt}",
                         )
                     with r2:
-                        diff_r = res["safest"]["avg_risk"] - res["fastest"]["avg_risk"]
-                        diff_t = res["safest"]["travel_min"] - res["fastest"]["travel_min"]
-                        render_kpi_card(
-                            "Risk-Aware Route (Green)",
-                            f"{res['safest']['travel_min']:.1f} min ({diff_t:+.1f})",
-                            f"{res['safest']['distance_km']:.2f} km • Avg Risk: {res['safest']['avg_risk']:.1%} ({diff_r:+.1%})",
-                        )
+                        if res["safest"] is not None and res["fastest"]["avg_risk"] is not None:
+                            diff_r = res["safest"]["avg_risk"] - res["fastest"]["avg_risk"]
+                            diff_t = res["safest"]["travel_min"] - res["fastest"]["travel_min"]
+                            render_kpi_card(
+                                "Risk-Aware Route (Green)",
+                                f"{res['safest']['travel_min']:.1f} min ({diff_t:+.1f})",
+                                f"{res['safest']['distance_km']:.2f} km • Avg Risk: {res['safest']['avg_risk']:.1%} ({diff_r:+.1%})",
+                            )
+                        else:
+                            render_kpi_card(
+                                "Risk-Aware Route",
+                                "Unavailable",
+                                "Timestamp outside prediction coverage (zero risk not assumed)",
+                            )
                     st_folium(build_route_comparison_map(res, theme=theme), width=None, height=430, returned_objects=[])
                     if res.get("warnings"):
                         for w in res["warnings"]:

@@ -451,15 +451,15 @@ class RiskAssessmentEngine:
 
         if ts_in_coverage:
             risk_map = snap.set_index("cell_id")["dl_risk_score"].to_dict()
-            # Conservative low-traffic prior (25th percentile) for cells outside the 90 active cells
-            fallback_risk = float(np.quantile(list(risk_map.values()), 0.25))
+            # Conservative upper-quartile (p75) risk prior for unmodeled edges (NOT measured risk)
+            fallback_risk: float | None = float(np.quantile(list(risk_map.values()), 0.75))
         else:
             risk_map = {}
-            fallback_risk = 0.0
+            fallback_risk = None
             warnings.append(
                 f"Timestamp {target_ts} is outside test prediction coverage "
                 f"({self.test_preds['time_bucket'].min()} to {self.test_preds['time_bucket'].max()}). "
-                "Risk-aware route degrades to travel-time weighting."
+                "Risk-aware routing is unavailable; zero risk is NOT assigned silently."
             )
 
         bbox = self.cfg["data"]["bbox"]
@@ -494,27 +494,34 @@ class RiskAssessmentEngine:
             mid_lat = 0.5 * (float(nu["y"]) + float(nv["y"]))
             mid_lon = 0.5 * (float(nu["x"]) + float(nv["x"]))
             mid_cid = _cell_for(mid_lat, mid_lon)
-            if mid_cid in risk_map:
+            if not ts_in_coverage:
+                r_val = None
+                uncovered_edges += 1
+            elif mid_cid in risk_map:
                 r_val = float(risk_map[mid_cid])
             else:
                 u_cid = _cell_for(float(nu["y"]), float(nu["x"]))
                 v_cid = _cell_for(float(nv["y"]), float(nv["x"]))
-                found = [float(risk_map[c]) for c in (u_cid, v_cid) if c in risk_map]
-                if found:
-                    r_val = float(np.mean(found))
-                else:
-                    r_val = fallback_risk
+                # Never drop an unmodeled endpoint: assign conservative p75 prior to missing endpoint(s)
+                u_risk = float(risk_map[u_cid]) if u_cid in risk_map else float(fallback_risk)
+                v_risk = float(risk_map[v_cid]) if v_cid in risk_map else float(fallback_risk)
+                r_val = 0.5 * (u_risk + v_risk)
+                if u_cid not in risk_map or v_cid not in risk_map:
                     uncovered_edges += 1
 
             edge_len[(u, v, k)] = length_m
             edge_time[(u, v, k)] = travel_s
             edge_risk[(u, v, k)] = r_val
-            edge_cost[(u, v, k)] = travel_s * (1.0 + float(risk_weight) * r_val)
+            edge_cost[(u, v, k)] = (
+                travel_s * (1.0 + float(risk_weight) * r_val)
+                if r_val is not None
+                else travel_s
+            )
 
         if ts_in_coverage and uncovered_edges > 0:
             warnings.append(
-                f"{uncovered_edges}/{total_edges} road edges fell outside the 90 active cells "
-                f"(assigned 25th-percentile fallback risk = {fallback_risk:.4f})."
+                f"{uncovered_edges}/{total_edges} road edges fell outside the active cells "
+                f"(assigned conservative p75 risk prior = {fallback_risk:.4f}; not measured risk)."
             )
 
         # Build lightweight local simple DiGraph keeping best edge per (u, v) for Dijkstra (thread-safe!)
@@ -545,7 +552,7 @@ class RiskAssessmentEngine:
 
         try:
             fast_path = nx.shortest_path(H, orig_node, dest_node, weight="travel_time_s")
-            safe_path = nx.shortest_path(H, orig_node, dest_node, weight="risk_cost")
+            safe_path = nx.shortest_path(H, orig_node, dest_node, weight="risk_cost") if ts_in_coverage else None
         except nx.NetworkXNoPath:
             return None
 
@@ -554,30 +561,35 @@ class RiskAssessmentEngine:
             total_len = 0.0
             total_time = 0.0
             risk_sum = 0.0
+            has_risk = True
             for a, b in zip(path[:-1], path[1:]):
                 edata = H[a][b]
                 ln = float(edata["fast_len"] if mode == "fast" else edata["safe_len"])
                 tt = float(edata["travel_time_s"] if mode == "fast" else edata["safe_time_s"])
-                rk = float(edata["fast_risk"] if mode == "fast" else edata["safe_risk"])
+                rk = edata["fast_risk"] if mode == "fast" else edata["safe_risk"]
                 total_len += ln
                 total_time += tt
-                risk_sum += rk * ln
+                if rk is None:
+                    has_risk = False
+                else:
+                    risk_sum += float(rk) * ln
             return {
                 "coords": coords,
                 "distance_km": round(total_len / 1000.0, 2),
                 "travel_min": round(total_time / 60.0, 1),
-                "avg_risk": round(risk_sum / max(total_len, 1.0), 4),
+                "avg_risk": round(risk_sum / max(total_len, 1.0), 4) if has_risk else None,
             }
 
         return {
             "fastest": _summarize_path(fast_path, "fast"),
-            "safest": _summarize_path(safe_path, "safe"),
+            "safest": _summarize_path(safe_path, "safe") if safe_path is not None else None,
             "origin_name": str(orig_row["road_name"]),
             "dest_name": str(dest_row["road_name"]),
             "timestamp_in_coverage": ts_in_coverage,
             "uncovered_edges": uncovered_edges,
             "fallback_speed_edges": fallback_speed_edges,
             "total_edges": total_edges,
-            "fallback_risk_used": round(fallback_risk, 4),
+            "fallback_risk_used": round(float(fallback_risk), 4) if fallback_risk is not None else None,
+            "fallback_risk_method": "p75_upper_quartile_prior" if fallback_risk is not None else "unavailable_no_coverage",
             "warnings": warnings,
         }

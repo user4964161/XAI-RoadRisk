@@ -11,7 +11,7 @@
 
 | Finding | Status | Files Added / Modified | Verification |
 | :--- | :---: | :--- | :--- |
-| **F-10:** Risk-aware routing hardening | **FIXED** | `src/risk/engine.py`, `dashboard/pages_views/monitoring.py` | OSM `maxspeed` parsing + highway-class fallbacks, edge-midpoint risk mapping, zero in-place mutation of cached graph `G`, `25th`-percentile fallback for uncovered edges, explicit out-of-coverage warnings. |
+| **F-10:** Risk-aware routing hardening | **FIXED** | `src/risk/engine.py`, `dashboard/pages_views/monitoring.py`, `dashboard/components/charts.py` | OSM `maxspeed` parsing + highway-class fallbacks, edge-midpoint risk mapping, zero in-place mutation of cached graph `G`, conservative **`p75` upper-quartile risk prior** (not measured risk) for uncovered edges, and explicit `safest = None` handling (no silent zero-risk fallback) for out-of-coverage timestamps. |
 | **F-11:** Joint `(x_seq, x_spatial)` IG | **FIXED & AUDITED** | `src/explainability/xai.py`, `outputs/metrics/ig_joint_audit.json` | Captum joint tuple IG with exact convergence delta across `train_mean`, `zero_hazard`, and `low_risk_p05` baselines + noise stability. |
 | **F-12:** Reproducibility controls | **FIXED & VERIFIED** | `requirements-lock.txt`, `src/models/train.py`, `outputs/metrics/reproducibility_check.json` | Pinned `92`-package lockfile; full RNG seeding, deterministic cuDNN, seeded `DataLoader` generators/workers; controlled 2-run GPU test achieved `Δ loss = 0.0`, `Δ PR-AUC = 0.0`. |
 | **F-13:** Warm-up & window-offset docs | **DOCUMENTED** | `README.md`, `P2_REMEDIATION_REPORT.md` | Explicitly explained `24h` (`8`-bucket) warm-up drop and `630` (post-P1 `90×7`) / `637` (pre-P1 `91×7`) initial sequence-window offset. |
@@ -23,12 +23,24 @@
 
 - **Non-mutation:** Verified cached `self._graph_cache` contains no added `travel_time_s`, `edge_risk`, or `risk_cost` attributes after calling `compare_routes()`. Routing builds a lightweight local `nx.DiGraph` per request.
 - **OSM Speed Coverage:** `2,269 / 17,948` edges (`12.6%`) use explicit OSM `maxspeed`; `15,679` (`87.4%`) use documented highway-class fallbacks (`motorway=88`, `trunk=72`, `primary=56`, `secondary=48`, `tertiary=40`, `residential=32 km/h`).
-- **Uncovered Edges & Fallback:** `5 / 17,948` edges fell outside the `90` active cells (assigned `25th`-percentile risk fallback instead of network mean).
-- **Sampled OD Pairs (`risk_weight = 5.0`):**
-  - `5_7 → 6_8`: fastest `1.87 km / 2.5 min (risk 0.4174)` vs. safest `1.89 km / 2.6 min (risk 0.3557, -14.8% risk)`
-  - `4_7 → 7_3`: fastest = safest `6.63 km / 6.4 min (risk 0.2314)`
-  - `5_8 → 7_5`: fastest `4.73 km / 6.1 min (risk 0.2748)` vs. safest `5.97 km / 6.4 min (risk 0.2109, -23.3% risk)`
-- **Out-of-Coverage Check:** `2020-01-01 00:00` returned `timestamp_in_coverage = False` with explicit warning message.
+- **Graph-Wide Coverage Gaps & Fallback (`p25 → p75` corrected):** **`7 / 17,948` uncovered/boundary edges = `5` fully uncovered + `2` partially uncovered** (all dead-end lakefront museum-campus drives on `East Solidarity Drive` & `South Linn White Drive` involving cells `3_9`/`2_9`). Because higher `dl_risk_score` means higher predicted accident risk, the earlier `25th`-percentile fallback was **optimistic** and has been replaced with the **conservative upper-quartile (`p75`) risk prior** (explicitly a prior for unmodeled endpoints, *not* measured risk):
+  - **0 missing endpoints:** exact modeled risk (`risk_map[mid_cid]`, or mean of modeled endpoints).
+  - **1 missing endpoint (`2` partially uncovered boundary edges, `3_8 ↔ 3_9`):** `0.5 × (known + p75)` (`0.5 × (0.1849 + 0.1606) = 0.1727` at `2025-12-31 09:00`).
+  - **2 missing endpoints (`5` fully uncovered edges in `3_9`/`2_9`):** `p75` (`0.1606` at `2025-12-31 09:00`).
+  - **Empty / out-of-coverage timestamps:** `fallback_risk_used = None`, `fallback_risk_method = "unavailable_no_coverage"`, `safest = None`, `fastest["avg_risk"] = None` (zero risk is **never** silently assigned).
+- **Sampled OD Pairs (`risk_weight = 5.0`, `@ 2025-12-31 09:00`, `p75 = 0.1606`):**
+  - *Graph-wide vs. route-traversed coverage:* `uncovered_edges = 7` reports **graph-wide** coverage gaps (`5` fully + `2` partially uncovered); **`0` uncovered edges were traversed** by any of the 5 OD routes below (which explains why `p25 → p75` produced zero path changes).
+  - *Units:* distance in **km**, travel time in **minutes (`min`)**, and **length-weighted mean predicted risk score** (`dl_risk_score`, `0–1`).
+
+| OD Pair | Fastest (km / min / risk score) | Risk-Aware (km / min / risk score) | Graph-Wide Gaps | Route Uncovered Edges | Path Changed? |
+| :--- | :--- | :--- | :---: | :---: | :---: |
+| `5_7 → 6_8` | `1.87 km / 2.5 min / 0.4174` | `1.89 km / 2.6 min / 0.3557` (`-14.8%`) | `7` (`5 + 2`) | `0` | No |
+| `4_7 → 7_3` | `6.63 km / 6.4 min / 0.2314` | `6.63 km / 6.4 min / 0.2314` | `7` (`5 + 2`) | `0` | No |
+| `5_8 → 7_5` | `4.73 km / 6.1 min / 0.2748` | `5.97 km / 6.4 min / 0.2109` (`-23.3%`) | `7` (`5 + 2`) | `0` | No |
+| `3_8 → 4_8` | `1.32 km / 1.2 min / 0.1830` | `1.32 km / 1.2 min / 0.1830` | `7` (`5 + 2`) | `0` | No |
+| `5_7 → 3_8` | `3.62 km / 4.0 min / 0.3368` | `3.62 km / 4.1 min / 0.2983` (`-11.4%`) | `7` (`5 + 2`) | `0` | No |
+
+- **Out-of-Coverage Check:** `2020-01-01 00:00` returned `timestamp_in_coverage = False`, `fallback_risk_used = None`, `safest = None`, `fastest["avg_risk"] = None`, and an explicit warning message.
 
 ---
 

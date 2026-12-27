@@ -120,13 +120,14 @@ def build_risk_folium_map(
 def build_route_comparison_map(route_res: Dict[str, Any], theme: str = "Dark") -> folium.Map:
     """Plot fastest vs risk-aware route on OpenStreetMap road network."""
     fast_coords = route_res["fastest"]["coords"]
-    safe_coords = route_res["safest"]["coords"]
+    safest = route_res.get("safest")
     mid = fast_coords[len(fast_coords) // 2]
     tiles = "OpenStreetMap"
     m = folium.Map(location=mid, zoom_start=13, tiles=tiles)
 
     folium.PolyLine(fast_coords, color="#F97316", weight=5, opacity=0.85, tooltip="Fastest Route").add_to(m)
-    folium.PolyLine(safe_coords, color="#10B981", weight=5, opacity=0.88, dash_array="6,6", tooltip="Risk-Aware Safer Route").add_to(m)
+    if safest is not None:
+        folium.PolyLine(safest["coords"], color="#10B981", weight=5, opacity=0.88, dash_array="6,6", tooltip="Risk-Aware Safer Route").add_to(m)
     folium.Marker(fast_coords[0], tooltip=f"Origin: {route_res['origin_name']}", icon=folium.Icon(color="blue", icon="play")).add_to(m)
     folium.Marker(fast_coords[-1], tooltip=f"Destination: {route_res['dest_name']}", icon=folium.Icon(color="green", icon="flag")).add_to(m)
     return m
