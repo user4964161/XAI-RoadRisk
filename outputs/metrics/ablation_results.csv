@@ -1,0 +1,6 @@
+variant,pr_auc,roc_auc,f1,false_alarm_rate,brier_score
+Full CNN-LSTM-Attention (Baseline DL),0.2683,0.7371,0.3082,0.1326,0.2051
+w/o Spatial 2D CNN,0.2653,0.7361,0.3081,0.1414,0.1975
+w/o Temporal Attention,0.2672,0.7373,0.3072,0.142,0.21
+w/o Weather Features,0.2678,0.7383,0.3137,0.1495,0.1991
+w/o OSM Road Topology,0.2657,0.7342,0.3084,0.1515,0.1957

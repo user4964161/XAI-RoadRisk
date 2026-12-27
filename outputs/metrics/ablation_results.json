@@ -1,0 +1,42 @@
+[
+  {
+    "variant": "Full CNN-LSTM-Attention (Baseline DL)",
+    "pr_auc": 0.2683,
+    "roc_auc": 0.7371,
+    "f1": 0.3082,
+    "false_alarm_rate": 0.1326,
+    "brier_score": 0.2051
+  },
+  {
+    "variant": "w/o Spatial 2D CNN",
+    "pr_auc": 0.2653,
+    "roc_auc": 0.7361,
+    "f1": 0.3081,
+    "false_alarm_rate": 0.1414,
+    "brier_score": 0.1975
+  },
+  {
+    "variant": "w/o Temporal Attention",
+    "pr_auc": 0.2672,
+    "roc_auc": 0.7373,
+    "f1": 0.3072,
+    "false_alarm_rate": 0.142,
+    "brier_score": 0.21
+  },
+  {
+    "variant": "w/o Weather Features",
+    "pr_auc": 0.2678,
+    "roc_auc": 0.7383,
+    "f1": 0.3137,
+    "false_alarm_rate": 0.1495,
+    "brier_score": 0.1991
+  },
+  {
+    "variant": "w/o OSM Road Topology",
+    "pr_auc": 0.2657,
+    "roc_auc": 0.7342,
+    "f1": 0.3084,
+    "false_alarm_rate": 0.1515,
+    "brier_score": 0.1957
+  }
+]

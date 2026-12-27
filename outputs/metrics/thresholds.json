@@ -1,0 +1,8 @@
+{
+  "risk_low_threshold": 0.098,
+  "risk_high_threshold": 0.2095,
+  "surge_delta_threshold": 0.08,
+  "surge_ratio_threshold": 1.75,
+  "mc_std_high_conf_max": 0.03022,
+  "mc_std_med_conf_max": 0.04149
+}
