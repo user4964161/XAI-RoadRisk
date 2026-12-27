@@ -69,23 +69,46 @@ def render_road_analysis_page(bundle: Dict[str, Any], theme: str) -> None:
             unsafe_allow_html=True,
         )
     with k4:
-        render_kpi_card("Permanent vs Temp", f"{decomp['permanent_pct']:.0f}% / {decomp['temporary_pct']:.0f}%", "Share of |SHAP| attribution mass")
+        render_kpi_card(
+            "Perm / Prior / Temp",
+            f"{decomp['permanent_pct']:.0f}% / {decomp.get('spatiotemporal_prior_pct', 0):.0f}% / {decomp['temporary_pct']:.0f}%",
+            "XGBoost |SHAP| share (associational)",
+        )
 
     st.caption(f"**Uncertainty Note (raw dispersion ≠ calibrated confidence):** {p['uncertainty_note']}")
 
-    # Permanent vs Temporary breakdown bar
-    st.plotly_chart(plot_perm_vs_temp_bar(decomp, "Permanent vs Temporary Risk Decomposition (SHAP)", theme=theme), width="stretch")
+    # 3-group associational attribution breakdown bar (F-05)
+    st.plotly_chart(
+        plot_perm_vs_temp_bar(
+            decomp,
+            "XGBoost Surrogate SHAP — Group Attribution Share (Associational, Non-Causal)",
+            theme=theme,
+        ),
+        width="stretch",
+    )
 
-    # SHAP + Integrated Gradients side by side
+    # XGBoost Surrogate SHAP + Direct CNN-LSTM Integrated Gradients side by side (F-04)
     l_col, r_col = st.columns(2)
     with l_col:
         st.plotly_chart(
-            plot_contribution_bar(exp["shap_table"], "shap_value", title="Why This Road? — Top SHAP Factors (XGBoost)", top_n=12, theme=theme),
+            plot_contribution_bar(
+                exp["shap_table"],
+                "shap_value",
+                title="XGBoost Surrogate SHAP (TreeExplainer — NOT CNN-LSTM)",
+                top_n=12,
+                theme=theme,
+            ),
             width="stretch",
         )
     with r_col:
         st.plotly_chart(
-            plot_contribution_bar(exp["ig_table"], "ig_value", title="Deep Learning Attribution — Integrated Gradients (CNN-LSTM)", top_n=12, theme=theme),
+            plot_contribution_bar(
+                exp["ig_table"],
+                "ig_value",
+                title="CNN-LSTM-Attention Direct Attribution (Integrated Gradients)",
+                top_n=12,
+                theme=theme,
+            ),
             width="stretch",
         )
 

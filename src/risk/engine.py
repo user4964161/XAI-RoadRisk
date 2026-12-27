@@ -15,7 +15,7 @@ import torch
 from src.explainability.xai import (
     FEATURE_LABELS,
     compute_integrated_gradients_single,
-    decompose_permanent_vs_temporary,
+    decompose_risk_groups,
 )
 from src.features.sequences import build_single_sample_tensors
 from src.models.cnn_lstm_attn import SpatioTemporalCNNLSTMAttention
@@ -100,6 +100,7 @@ class RiskAssessmentEngine:
         self.scaler = scaler_bundle["scaler"]
         self.feature_cols: List[str] = scaler_bundle["feature_cols"]
         self.perm_features: List[str] = scaler_bundle["perm_features"]
+        self.prior_features: List[str] = scaler_bundle.get("prior_features", [])
         self.temp_features: List[str] = scaler_bundle["temp_features"]
 
         self.xgb_model = joblib.load(models_dir / "xgboost.joblib")
@@ -236,22 +237,30 @@ class RiskAssessmentEngine:
                 if k in raw_row.index:
                     raw_row[k] = v
 
+        def _group_label(fname: str) -> str:
+            if fname in self.perm_features:
+                return "Permanent"
+            if fname in self.prior_features:
+                return "Spatio-Temporal Prior"
+            return "Temporary"
+
         shap_df = pd.DataFrame(
             {
                 "feature": self.feature_cols,
                 "label": [FEATURE_LABELS.get(f, f) for f in self.feature_cols],
-                "group": ["Permanent" if f in self.perm_features else "Temporary" for f in self.feature_cols],
+                "group": [_group_label(f) for f in self.feature_cols],
                 "raw_value": [float(raw_row[f]) if f in raw_row.index else 0.0 for f in self.feature_cols],
                 "shap_value": sv,
                 "abs_shap": np.abs(sv),
             }
         ).sort_values("abs_shap", ascending=False).reset_index(drop=True)
 
-        decomp_shap = decompose_permanent_vs_temporary(sv, self.feature_cols, self.perm_features, self.temp_features)
+        decomp_shap = decompose_risk_groups(sv, self.feature_cols, self.perm_features, self.prior_features, self.temp_features, is_signed=True)
 
         result: Dict[str, Any] = {
             "prediction": {k: v for k, v in pred.items() if k not in {"x_seq", "x_sp"}},
             "shap_table": shap_df,
+            "shap_model_label": "XGBoost Surrogate (TreeExplainer — not CNN-LSTM)",
             "decomposition_shap": decomp_shap,
             "raw_context": raw_row.to_dict(),
         }
@@ -264,14 +273,14 @@ class RiskAssessmentEngine:
                 {
                     "feature": self.feature_cols,
                     "label": [FEATURE_LABELS.get(f, f) for f in self.feature_cols],
-                    "group": ["Permanent" if f in self.perm_features else "Temporary" for f in self.feature_cols],
+                    "group": [_group_label(f) for f in self.feature_cols],
                     "ig_value": ig_feat,
                     "abs_ig": np.abs(ig_feat),
                 }
             ).sort_values("abs_ig", ascending=False).reset_index(drop=True)
             result["ig_table"] = ig_df
             result["ig_time_matrix"] = ig_time
-            result["decomposition_ig"] = decompose_permanent_vs_temporary(ig_feat, self.feature_cols, self.perm_features, self.temp_features)
+            result["decomposition_ig"] = decompose_risk_groups(ig_feat, self.feature_cols, self.perm_features, self.prior_features, self.temp_features, is_signed=True)
 
         return result
 

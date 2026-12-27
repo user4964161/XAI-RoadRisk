@@ -235,3 +235,44 @@ Built a complete, modular, tested, end-to-end research platform powered by real 
 - `.venv/bin/pytest -v` → **`13/13 passed`** in `3.96s`.
 - Streamlit `AppTest` sweep → **`9/9` dashboard pages passed (`0` exceptions)**.
 - Git commit status: *uncommitted on branch `fix/p0-research-validity`; pending user approval (do not push without approval)*.
+
+---
+
+## Entry #007 — P1 Methodology Validity Remediation (F-06, F-08, F-05, F-04, F-09) on `fix/p1-methodology-validity`
+
+- **Timestamp:** `2026-12-27 20:21 IST`
+- **User Prompt Summary:** Remediate all five P1 findings on branch `fix/p1-methodology-validity` branched from P0 commit `13067ba`: **F-06** (train-only cell selection & metadata fallbacks), **F-08** (fair validation-only calibration across all 5 models), **F-05** (3-group attribution taxonomy, remove fake `*_signed`, per-feature averages, non-causal framing), **F-04** (separate XGBoost Surrogate SHAP vs direct CNN-LSTM IG + IG stability), and **F-09** (true channel-drop multi-seed ablations). Stop before pushing, merging, or starting P2.
+
+### Before
+- Active cells (`91`) and crash-speed/name fallbacks used full 2024–2025 crashes (cell `3_9` admitted with `17` train crashes).
+- Only `CNN-LSTM-Attention` was Platt-calibrated; `model_comparison.csv` compared raw weighted-loss Brier (`~0.20`) against calibrated `Historical Frequency` (`0.0866`).
+- `hist_cell_crash_rate` & `hist_cell_hour_rate` were grouped inside "Permanent" (claiming `52.8%` Permanent); global `mean_abs` stored under `*_signed`; no per-feature normalization; SHAP not explicitly labeled as XGBoost surrogate; no IG stability test.
+- Ablations used zero-masking (unchanged parameters), mismatched epoch cap (`14` vs `25`), and single seed (`42`).
+
+### After
+- **F-06:** Derived active cells (`90` cells; `3_9` excluded; min train crashes = `42`), fallback speeds, road names, and crash totals strictly from train period (`525,600` panel rows, `67,517` crashes retained, F-01 weather lag intact).
+- **F-08:** Added `compute_ece()` and applied val-only Platt scaling to **all 5 models** (`test`: `79,020` rows, `pos_rate = 10.57%`):
+  - `XGBoost`: PR-AUC **`0.2687`**, ROC-AUC **`0.7342`**, F1 **`0.3092`**, FAR **`0.1439`**, Brier `0.20350 →` **`0.08672`**, ECE `0.31421 → 0.00427`.
+  - `Random Forest`: PR-AUC `0.2652`, ROC-AUC `0.7328`, F1 `0.3087`, FAR `0.1860`, Brier `0.19032 → 0.08699`, ECE `0.29758 → 0.00827`.
+  - `CNN-LSTM-Attention`: PR-AUC `0.2642`, ROC-AUC `0.7328`, F1 **`0.3092`**, FAR `0.1504`, Brier `0.21651 → 0.08685`, ECE `0.33712 →` **`0.00390`**.
+  - `Logistic Regression`: PR-AUC `0.2585`, ROC-AUC `0.7220`, F1 `0.2990`, FAR `0.1925`, Brier `0.20831 → 0.08763`, ECE `0.32991 → 0.00780`.
+  - `Historical Frequency`: PR-AUC `0.2527`, ROC-AUC `0.7205`, F1 `0.3022`, FAR `0.2094`, Brier `0.08757 → 0.08800`, ECE `0.00482 → 0.01647`.
+- **F-05 & F-04:** 3-group associational attribution (`Permanent` `8`, `Spatio-Temporal Priors` `2`, `Temporary` `24`), zero fake `*_signed` on `mean_abs`, per-feature averages reported:
+  - XGBoost Surrogate SHAP: Perm `3.94%` (`0.0073`/feat), Prior **`48.85%` (`0.3610`/feat)**, Temp `47.22%` (`0.0291`/feat) | Faithfulness **`4.41×`** | Stability **`0.8279 ± 0.1344`**.
+  - CNN-LSTM Direct IG: Perm `11.99%` (`0.1184`/feat), Prior `18.67%` (**`0.7371`/feat**), Temp **`69.34%` (`0.2282`/feat)** | Faithfulness `2.51×` | Stability **`0.9942 ± 0.0036`**.
+  - Cross-model rank agreement: **`0.5089`**.
+- **F-09:** Genuine channel-drop `3`-seed ablation (`15` GPU runs, `12` max epochs, `batch=512`, saved `ablation_per_seed.csv`):
+  - Full (`34` feats, `84,757` params): `0.2654 ± 0.0011`
+  - w/o Spatial 2D CNN (`80,869` params): `0.2649 ± 0.0011`
+  - w/o Temporal Attention (`82,645` params): **`0.2685 ± 0.0004`**
+  - w/o Weather (`25` feats, `81,355` params): **`0.2679 ± 0.0006`** (best ROC-AUC `0.7355`, F1 `0.3104`, Cal Brier `0.0866`, Cal ECE `0.0026`)
+  - w/o OSM Road Topology (`28` feats, `82,489` params): `0.2650 ± 0.0007`
+
+### Files Added / Modified
+- Added: `tests/test_p1_remediation.py`, `P1_REMEDIATION_REPORT.md`, `outputs/metrics/ablation_per_seed.csv`
+- Modified: `config.yaml`, `src/data/preprocess.py`, `src/models/metrics.py`, `src/models/train.py`, `src/explainability/xai.py`, `src/risk/engine.py`, `dashboard/components/charts.py`, `dashboard/pages_views/{analysis_sim,xai_recs_hist,perf_about}.py`, `data/processed/dataset_summary.json`, `outputs/metrics/*`, `outputs/shap/*`, `README.md`, `PROJECT_CHANGES_REPORT.md` (appended Entry #007)
+
+### Tests & Verification
+- `.venv/bin/pytest -v` → **`18/18 passed`** in `3.82s`.
+- Streamlit `AppTest` sweep → **`9/9` dashboard pages passed (`0` exceptions)**.
+- Git status: *uncommitted on `fix/p1-methodology-validity`; awaiting user review and explicit approval before committing/pushing or starting P2*.

@@ -1,85 +1,85 @@
 {
-  "calibrated_brier": 0.08605,
-  "raw_brier": 0.2066,
-  "dl_cal_val_threshold": 0.1718,
+  "calibrated_brier": 0.08685,
+  "raw_brier": 0.21651,
+  "dl_cal_val_threshold": 0.1628,
   "metrics": {
     "mc_std_prob": {
-      "spearman_abs_err": -0.2219,
-      "spearman_sq_err": -0.2219,
-      "auroc_misclassification": 0.4894,
-      "auroc_high_sq_err": 0.2785,
-      "aurc_brier": 0.09098,
-      "full_brier": 0.08605,
+      "spearman_abs_err": -0.2357,
+      "spearman_sq_err": -0.2357,
+      "auroc_misclassification": 0.5611,
+      "auroc_high_sq_err": 0.3427,
+      "aurc_brier": 0.09275,
+      "full_brier": 0.08685,
       "risk_coverage": {
-        "brier_at_100pct": 0.08605,
-        "brier_at_80pct": 0.09145,
-        "brier_at_60pct": 0.09347,
-        "brier_at_40pct": 0.09314,
-        "brier_at_20pct": 0.09146
+        "brier_at_100pct": 0.08685,
+        "brier_at_80pct": 0.09003,
+        "brier_at_60pct": 0.09298,
+        "brier_at_40pct": 0.09615,
+        "brier_at_20pct": 0.09574
       }
     },
     "mc_std_logit": {
-      "spearman_abs_err": -0.5992,
-      "spearman_sq_err": -0.5992,
-      "auroc_misclassification": 0.4148,
-      "auroc_high_sq_err": 0.1596,
-      "aurc_brier": 0.10194,
-      "full_brier": 0.08605,
+      "spearman_abs_err": -0.4073,
+      "spearman_sq_err": -0.4073,
+      "auroc_misclassification": 0.5318,
+      "auroc_high_sq_err": 0.2888,
+      "aurc_brier": 0.09502,
+      "full_brier": 0.08685,
       "risk_coverage": {
-        "brier_at_100pct": 0.08605,
-        "brier_at_80pct": 0.10055,
-        "brier_at_60pct": 0.10802,
-        "brier_at_40pct": 0.10587,
-        "brier_at_20pct": 0.10305
+        "brier_at_100pct": 0.08685,
+        "brier_at_80pct": 0.09283,
+        "brier_at_60pct": 0.09863,
+        "brier_at_40pct": 0.0987,
+        "brier_at_20pct": 0.09587
       }
     },
     "mc_mutual_info": {
-      "spearman_abs_err": -0.5402,
-      "spearman_sq_err": -0.5402,
-      "auroc_misclassification": 0.4161,
-      "auroc_high_sq_err": 0.1689,
-      "aurc_brier": 0.1014,
-      "full_brier": 0.08605,
+      "spearman_abs_err": -0.3731,
+      "spearman_sq_err": -0.3731,
+      "auroc_misclassification": 0.5355,
+      "auroc_high_sq_err": 0.2984,
+      "aurc_brier": 0.09472,
+      "full_brier": 0.08685,
       "risk_coverage": {
-        "brier_at_100pct": 0.08605,
-        "brier_at_80pct": 0.09711,
-        "brier_at_60pct": 0.10671,
-        "brier_at_40pct": 0.10638,
-        "brier_at_20pct": 0.10341
+        "brier_at_100pct": 0.08685,
+        "brier_at_80pct": 0.09176,
+        "brier_at_60pct": 0.09772,
+        "brier_at_40pct": 0.09904,
+        "brier_at_20pct": 0.09653
       }
     },
     "mc_pred_entropy": {
-      "spearman_abs_err": 0.5244,
-      "spearman_sq_err": 0.5244,
-      "auroc_misclassification": 0.5079,
-      "auroc_high_sq_err": 0.7987,
-      "aurc_brier": 0.05979,
-      "full_brier": 0.08605,
+      "spearman_abs_err": 0.4089,
+      "spearman_sq_err": 0.4089,
+      "auroc_misclassification": 0.4386,
+      "auroc_high_sq_err": 0.7325,
+      "aurc_brier": 0.07578,
+      "full_brier": 0.08685,
       "risk_coverage": {
-        "brier_at_100pct": 0.08605,
-        "brier_at_80pct": 0.08355,
-        "brier_at_60pct": 0.07715,
-        "brier_at_40pct": 0.06097,
-        "brier_at_20pct": 0.03148
+        "brier_at_100pct": 0.08685,
+        "brier_at_80pct": 0.08446,
+        "brier_at_60pct": 0.08044,
+        "brier_at_40pct": 0.07192,
+        "brier_at_20pct": 0.05892
       }
     },
     "baseline_aleatoric_p1mp": {
-      "spearman_abs_err": 0.9115,
-      "spearman_sq_err": 0.9115,
-      "auroc_misclassification": 0.8734,
-      "auroc_high_sq_err": 0.9847,
-      "aurc_brier": 0.0418,
-      "full_brier": 0.08605,
+      "spearman_abs_err": 0.9092,
+      "spearman_sq_err": 0.9092,
+      "auroc_misclassification": 0.8658,
+      "auroc_high_sq_err": 0.984,
+      "aurc_brier": 0.04279,
+      "full_brier": 0.08685,
       "risk_coverage": {
-        "brier_at_100pct": 0.08605,
-        "brier_at_80pct": 0.06516,
-        "brier_at_60pct": 0.04888,
-        "brier_at_40pct": 0.03131,
-        "brier_at_20pct": 0.01895
+        "brier_at_100pct": 0.08685,
+        "brier_at_80pct": 0.06582,
+        "brier_at_60pct": 0.04953,
+        "brier_at_40pct": 0.03277,
+        "brier_at_20pct": 0.01944
       }
     }
   },
   "best_epistemic_signal": "mc_std_prob",
   "epistemic_reliable_for_confidence_labels": false,
-  "interpretation_note": "No MC Dropout epistemic signal reliably predicts calibrated error better than aleatoric baseline (best=mc_std_prob: spearman_sq_err=-0.2219, auroc_high_sq_err=0.2785, aurc=0.09098 vs aleatoric baseline aurc=0.0418). UI presents raw MC dispersion & data-history coverage instead of HIGH/MEDIUM/LOW confidence labels."
+  "interpretation_note": "No MC Dropout epistemic signal reliably predicts calibrated error better than aleatoric baseline (best=mc_std_prob: spearman_sq_err=-0.2357, auroc_high_sq_err=0.3427, aurc=0.09275 vs aleatoric baseline aurc=0.04279). UI presents raw MC dispersion & data-history coverage instead of HIGH/MEDIUM/LOW confidence labels."
 }

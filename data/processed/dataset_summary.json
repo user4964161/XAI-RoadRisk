@@ -1,18 +1,18 @@
 {
   "study_area": "Chicago Downtown & Arterial Corridor (USA)",
-  "num_rows": 531440,
-  "num_cells": 91,
+  "num_rows": 525600,
+  "num_cells": 90,
   "num_timesteps": 5840,
   "time_bucket_hours": 3,
   "date_min": "2024-01-02 00:00:00",
   "date_max": "2025-12-31 21:00:00",
-  "train_rows": 371735,
-  "val_rows": 79807,
-  "test_rows": 79898,
-  "train_pos_rate": 0.10817383351043082,
-  "val_pos_rate": 0.12061598606638516,
-  "test_pos_rate": 0.10453327993191319,
-  "global_train_rate": 0.10811006730869913,
+  "train_rows": 367650,
+  "val_rows": 78930,
+  "test_rows": 79020,
+  "train_pos_rate": 0.10932952536379709,
+  "val_pos_rate": 0.12186747751171924,
+  "test_pos_rate": 0.10568210579600101,
+  "global_train_rate": 0.10926514102668512,
   "num_features": 34,
   "permanent_features": [
     "road_density",
@@ -20,11 +20,13 @@
     "traffic_signal_count",
     "avg_speed_limit",
     "major_road_ratio",
-    "hist_cell_crash_rate",
-    "hist_cell_hour_rate",
     "cell_lat_norm",
     "cell_lon_norm",
     "is_arterial_hub"
+  ],
+  "spatiotemporal_prior_features": [
+    "hist_cell_crash_rate",
+    "hist_cell_hour_rate"
   ],
   "temporary_features": [
     "rain_mm",
@@ -52,6 +54,8 @@
     "neighbor_lag_crash_1",
     "neighbor_rolling_4"
   ],
+  "cell_selection_train_only": true,
+  "speed_fallback_train_only": true,
   "grid_bbox": {
     "lat_min": 41.83,
     "lat_max": 41.94,

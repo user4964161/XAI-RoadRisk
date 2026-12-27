@@ -121,13 +121,56 @@ def compute_integrated_gradients_single(
     return feat_attr, attr_np
 
 
+def decompose_risk_groups(
+    attributions: np.ndarray,
+    feature_cols: List[str],
+    perm_features: List[str],
+    prior_features: List[str],
+    temp_features: List[str],
+    is_signed: bool = True,
+) -> Dict[str, Any]:
+    """Decompose associational (non-causal) model attributions across 3 feature groups (F-05).
+
+    Groups:
+    - Permanent: static road geometry & geographic coordinates.
+    - Spatio-Temporal Prior: training-only historical crash rate & dynamic hour rate.
+    - Temporary: lagged weather, time encodings, and recent crash context.
+
+    Reports total absolute share (%), raw total |attr|, per-feature mean |attr| (normalized
+    by group size), and — ONLY when `is_signed=True` — net signed contribution.
+    """
+    attrs = np.asarray(attributions, dtype=np.float64)
+    groups = {
+        "permanent": [feature_cols.index(f) for f in perm_features if f in feature_cols],
+        "spatiotemporal_prior": [feature_cols.index(f) for f in prior_features if f in feature_cols],
+        "temporary": [feature_cols.index(f) for f in temp_features if f in feature_cols],
+    }
+
+    abs_totals = {g: float(np.abs(attrs[idxs]).sum()) if idxs else 0.0 for g, idxs in groups.items()}
+    grand_total = max(sum(abs_totals.values()), 1e-8)
+
+    out: Dict[str, Any] = {
+        "is_causal": False,
+        "interpretation": "Associational model feature-attribution share (not causal risk decomposition).",
+    }
+    for g, idxs in groups.items():
+        n_f = len(idxs)
+        out[f"{g}_n_features"] = n_f
+        out[f"{g}_total_abs"] = round(abs_totals[g], 5)
+        out[f"{g}_pct"] = round(100.0 * abs_totals[g] / grand_total, 2)
+        out[f"{g}_mean_abs_per_feature"] = round(abs_totals[g] / max(n_f, 1), 5)
+        if is_signed:
+            out[f"{g}_net_signed"] = round(float(attrs[idxs].sum()) if idxs else 0.0, 5)
+    return out
+
+
 def decompose_permanent_vs_temporary(
     attributions: np.ndarray,
     feature_cols: List[str],
     perm_features: List[str],
     temp_features: List[str],
 ) -> Dict[str, float]:
-    """Separate signed and absolute attribution mass into Permanent vs Temporary factors."""
+    """Legacy 2-group helper kept for backward compatibility (associational, non-causal)."""
     perm_idx = [feature_cols.index(f) for f in perm_features if f in feature_cols]
     temp_idx = [feature_cols.index(f) for f in temp_features if f in feature_cols]
 
@@ -138,10 +181,10 @@ def decompose_permanent_vs_temporary(
     return {
         "permanent_pct": round(100.0 * perm_abs / total_abs, 2),
         "temporary_pct": round(100.0 * temp_abs / total_abs, 2),
-        "permanent_signed": round(float(attributions[perm_idx].sum()), 5),
-        "temporary_signed": round(float(attributions[temp_idx].sum()), 5),
         "permanent_abs": round(perm_abs, 5),
         "temporary_abs": round(temp_abs, 5),
+        "permanent_mean_abs_per_feature": round(perm_abs / max(len(perm_idx), 1), 5),
+        "temporary_mean_abs_per_feature": round(temp_abs / max(len(temp_idx), 1), 5),
     }
 
 
@@ -162,8 +205,16 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
     scaler = scaler_bundle["scaler"]
     feature_cols: List[str] = scaler_bundle["feature_cols"]
     perm_features: List[str] = scaler_bundle["perm_features"]
+    prior_features: List[str] = scaler_bundle.get("prior_features", [])
     temp_features: List[str] = scaler_bundle["temp_features"]
     seq_len = int(cfg["sequence"]["seq_len"])
+
+    def _group_label(fname: str) -> str:
+        if fname in perm_features:
+            return "Permanent"
+        if fname in prior_features:
+            return "Spatio-Temporal Prior"
+        return "Temporary"
 
     tensors = build_spatiotemporal_tensors(panel, cell_meta, feature_cols, scaler, seq_len=seq_len)
     te_idx = np.where(tensors.split == "test")[0]
@@ -203,7 +254,7 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
         {
             "feature": feature_cols,
             "label": [FEATURE_LABELS.get(f, f) for f in feature_cols],
-            "group": ["Permanent" if f in perm_features else "Temporary" for f in feature_cols],
+            "group": [_group_label(f) for f in feature_cols],
             "mean_abs_shap": mean_abs,
             "mean_signed_shap": mean_signed,
         }
@@ -222,9 +273,14 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
         timestamps=tensors.timestamps[chosen_idx].astype(str),
     )
 
-    # Global Permanent vs Temporary breakdown
-    global_decomp = decompose_permanent_vs_temporary(mean_abs, feature_cols, perm_features, temp_features)
-    LOGGER.info("Global attribution split -> Permanent: %.1f%% | Temporary: %.1f%%", global_decomp["permanent_pct"], global_decomp["temporary_pct"])
+    # Global 3-group associational attribution breakdown (is_signed=False since input is mean_abs!)
+    global_decomp = decompose_risk_groups(mean_abs, feature_cols, perm_features, prior_features, temp_features, is_signed=False)
+    LOGGER.info(
+        "XGBoost SHAP global attribution -> Permanent: %.1f%% (%.4f/feat) | Spatio-Temporal Prior: %.1f%% (%.4f/feat) | Temporary: %.1f%% (%.4f/feat)",
+        global_decomp["permanent_pct"], global_decomp["permanent_mean_abs_per_feature"],
+        global_decomp["spatiotemporal_prior_pct"], global_decomp["spatiotemporal_prior_mean_abs_per_feature"],
+        global_decomp["temporary_pct"], global_decomp["temporary_mean_abs_per_feature"],
+    )
 
     # 2. Integrated Gradients on trained PyTorch CNN-LSTM-Attention
     LOGGER.info("Computing Integrated Gradients & faithfulness/stability validation on CNN-LSTM-Attention...")
@@ -255,12 +311,16 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
         {
             "feature": feature_cols,
             "label": [FEATURE_LABELS.get(f, f) for f in feature_cols],
-            "group": ["Permanent" if f in perm_features else "Temporary" for f in feature_cols],
+            "group": [_group_label(f) for f in feature_cols],
             "mean_abs_ig": np.abs(ig_feat_arr).mean(axis=0),
             "mean_signed_ig": ig_feat_arr.mean(axis=0),
         }
     ).sort_values("mean_abs_ig", ascending=False).reset_index(drop=True)
     ig_global_df.to_csv(shap_dir / "ig_global_importance.csv", index=False)
+
+    ig_global_decomp = decompose_risk_groups(
+        np.abs(ig_feat_arr).mean(axis=0), feature_cols, perm_features, prior_features, temp_features, is_signed=False
+    )
 
     # Save IG temporal heatmap average (T x F)
     np.save(shap_dir / "ig_temporal_mean_abs.npy", np.abs(ig_time_arr).mean(axis=0))
@@ -309,9 +369,22 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
             dl_topk_drops.append(abs(p0 - p_top))
             dl_rand_drops.append(abs(p0 - p_rnd))
 
-    # 4. Stability Test (Spearman correlation of SHAP under small Gaussian noise)
-    stab_n = min(int(cfg["explainability"]["stability_samples"]), len(chosen_idx))
+    # F-04: Stability Test for Integrated Gradients directly on CNN-LSTM-Attention
+    ig_stab_n = min(15, len(ig_idx))
     noise_std = float(cfg["explainability"]["stability_noise_std"])
+    ig_corrs = []
+    for i in range(ig_stab_n):
+        idx = ig_idx[i]
+        noisy_seq = tensors.X_seq[idx : idx + 1] + rng.normal(0.0, noise_std, size=tensors.X_seq[idx : idx + 1].shape).astype(np.float32)
+        fa_n, _ = compute_integrated_gradients_single(
+            dl_model, noisy_seq, tensors.X_spatial[idx : idx + 1], steps=ig_steps, device="cpu"
+        )
+        c, _ = spearmanr(ig_feat_arr[i], fa_n)
+        if np.isfinite(c):
+            ig_corrs.append(float(c))
+
+    # 4. Stability Test for XGBoost Surrogate SHAP under small Gaussian noise
+    stab_n = min(int(cfg["explainability"]["stability_samples"]), len(chosen_idx))
     X_noisy = X_sample[:stab_n] + rng.normal(0.0, noise_std, size=X_sample[:stab_n].shape).astype(np.float32)
     shap_noisy = explainer.shap_values(X_noisy)
     if isinstance(shap_noisy, list):
@@ -322,11 +395,13 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
         if np.isfinite(c):
             corrs.append(float(c))
 
-    # Agreement between SHAP (XGBoost) and Integrated Gradients (CNN-LSTM-Attention) global rankings
+    # Agreement between XGBoost SHAP and CNN-LSTM-Attention Integrated Gradients global rankings
     merged_ranks = summary_df[["feature", "mean_abs_shap"]].merge(ig_global_df[["feature", "mean_abs_ig"]], on="feature")
     cross_corr, _ = spearmanr(merged_ranks["mean_abs_shap"], merged_ranks["mean_abs_ig"])
 
     validation_metrics = {
+        "shap_model": "XGBoost (Surrogate Tabular TreeExplainer — NOT CNN-LSTM)",
+        "ig_model": "CNN-LSTM-Attention (Direct Captum Integrated Gradients)",
         "shap_faithfulness_topk_prob_shift": round(float(np.mean(topk_drops)), 4),
         "shap_faithfulness_random_prob_shift": round(float(np.mean(rand_drops)), 4),
         "shap_faithfulness_ratio": round(float(np.mean(topk_drops) / max(np.mean(rand_drops), 1e-6)), 2),
@@ -335,8 +410,11 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
         "ig_faithfulness_ratio": round(float(np.mean(dl_topk_drops) / max(np.mean(dl_rand_drops), 1e-6)), 2),
         "shap_stability_spearman_mean": round(float(np.mean(corrs)), 4),
         "shap_stability_spearman_std": round(float(np.std(corrs)), 4),
+        "ig_stability_spearman_mean": round(float(np.mean(ig_corrs)), 4) if ig_corrs else 0.0,
+        "ig_stability_spearman_std": round(float(np.std(ig_corrs)), 4) if ig_corrs else 0.0,
         "shap_ig_global_rank_agreement": round(float(cross_corr) if np.isfinite(cross_corr) else 0.0, 4),
-        "global_decomposition": global_decomp,
+        "global_decomposition_shap": global_decomp,
+        "global_decomposition_ig": ig_global_decomp,
         "noise_std_tested": noise_std,
         "top_k_masked": top_k,
     }

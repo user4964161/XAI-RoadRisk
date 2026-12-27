@@ -27,12 +27,27 @@ def find_best_f1_threshold(y_true: np.ndarray, y_prob: np.ndarray) -> float:
     return float(np.clip(thresh[best_idx], 0.05, 0.95))
 
 
+def compute_ece(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> float:
+    """Compute Expected Calibration Error (ECE) using equal-width probability bins."""
+    y = np.asarray(y_true, dtype=np.float64)
+    p = np.clip(np.asarray(y_prob, dtype=np.float64), 0.0, 1.0)
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n = max(len(y), 1)
+    for i in range(n_bins):
+        mask = (p >= bins[i]) & (p < bins[i + 1] if i < n_bins - 1 else p <= bins[i + 1])
+        cnt = int(mask.sum())
+        if cnt > 0:
+            ece += (cnt / n) * abs(float(y[mask].mean()) - float(p[mask].mean()))
+    return round(float(ece), 5)
+
+
 def compute_classification_metrics(
     y_true: np.ndarray,
     y_prob: np.ndarray,
     threshold: float = 0.5,
 ) -> Dict[str, float | int]:
-    """Compute Precision, Recall, F1, PR-AUC, ROC-AUC, False Alarm Rate, Brier, and Confusion Matrix."""
+    """Compute Precision, Recall, F1, PR-AUC, ROC-AUC, False Alarm Rate, Brier, ECE, and Confusion Matrix."""
     y_true = np.asarray(y_true, dtype=np.int32)
     y_prob = np.clip(np.asarray(y_prob, dtype=np.float64), 1e-7, 1.0 - 1e-7)
     y_pred = (y_prob >= threshold).astype(np.int32)
@@ -48,7 +63,9 @@ def compute_classification_metrics(
         "pr_auc": round(float(average_precision_score(y_true, y_prob)), 4),
         "roc_auc": round(float(roc_auc_score(y_true, y_prob)), 4),
         "false_alarm_rate": round(far, 4),
-        "brier_score": round(float(brier_score_loss(y_true, y_prob)), 4),
+        "brier_score": round(float(brier_score_loss(y_true, y_prob)), 5),
+        "ece": compute_ece(y_true, y_prob, n_bins=10),
+        "mean_pred": round(float(y_prob.mean()), 5),
         "tn": int(tn),
         "fp": int(fp),
         "fn": int(fn),

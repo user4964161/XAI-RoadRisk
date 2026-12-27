@@ -39,13 +39,21 @@ def render_model_performance_page(bundle: Dict[str, Any], theme: str) -> None:
     with k3:
         render_kpi_card("CNN-LSTM-Attn F1", f"{dl_row['f1']:.4f}", f"Prec {dl_row['precision']:.3f} / Rec {dl_row['recall']:.3f}")
     with k4:
-        render_kpi_card("False Alarm Rate", f"{dl_row['false_alarm_rate']:.4f}", f"Brier Score: {dl_row['brier_score']:.4f}")
+        brier_show = dl_row.get("brier_cal", dl_row["brier_score"])
+        ece_show = dl_row.get("ece_cal", dl_row.get("ece", 0.0))
+        render_kpi_card("CNN-LSTM-Attn FAR", f"{dl_row['false_alarm_rate']:.4f}", f"Cal Brier: {brier_show:.4f} • ECE: {ece_show:.4f}")
 
-    st.markdown('<div class="section-title">Benchmark Metrics Table (Chronological Test Set)</div>', unsafe_allow_html=True)
-    show_cols = ["model", "pr_auc", "roc_auc", "f1", "precision", "recall", "false_alarm_rate", "brier_score", "threshold"]
-    pretty = comp[show_cols].copy()
-    pretty.columns = ["Model", "PR-AUC", "ROC-AUC", "F1-Score", "Precision", "Recall", "False Alarm Rate", "Brier Score", "Val Threshold"]
+    st.markdown('<div class="section-title">Benchmark Metrics Table — Discrimination & Fair Calibration (Chronological Test Set)</div>', unsafe_allow_html=True)
+    if "brier_cal" in comp.columns and "ece_cal" in comp.columns:
+        show_cols = ["model", "pr_auc", "roc_auc", "f1", "precision", "recall", "false_alarm_rate", "brier_raw", "brier_cal", "ece_raw", "ece_cal"]
+        pretty = comp[show_cols].copy()
+        pretty.columns = ["Model", "PR-AUC", "ROC-AUC", "F1", "Prec", "Rec", "FAR", "Brier (raw)", "Brier (cal)", "ECE (raw)", "ECE (cal)"]
+    else:
+        show_cols = ["model", "pr_auc", "roc_auc", "f1", "precision", "recall", "false_alarm_rate", "brier_score", "threshold"]
+        pretty = comp[show_cols].copy()
+        pretty.columns = ["Model", "PR-AUC", "ROC-AUC", "F1-Score", "Precision", "Recall", "False Alarm Rate", "Brier Score", "Val Threshold"]
     st.dataframe(pretty, hide_index=True, width="stretch")
+    st.caption("All probability calibration (Platt scaling) and F1 classification thresholds are fit strictly on the validation split — zero test labels used.")
 
     st.plotly_chart(plot_model_comparison_bars(comp, theme=theme), width="stretch")
 
@@ -76,18 +84,26 @@ def render_model_performance_page(bundle: Dict[str, Any], theme: str) -> None:
             st.plotly_chart(_transparent_layout(fig_h, theme, height=340), width="stretch")
     with t2:
         if abl is not None and not abl.empty:
-            fig_abl = px.bar(
-                abl,
-                x="variant",
-                y="pr_auc",
-                color="pr_auc",
-                title="Ablation Study — Component Contribution (PR-AUC)",
-                color_continuous_scale="Tealgrn",
-                text_auto=".4f",
+            yerr = abl["pr_auc_std"].tolist() if "pr_auc_std" in abl.columns else None
+            fig_abl = go.Figure(
+                go.Bar(
+                    x=abl["variant"],
+                    y=abl["pr_auc"],
+                    error_y=dict(type="data", array=yerr, visible=True) if yerr is not None else None,
+                    marker_color="#14B8A6",
+                    text=[f"{v:.4f}" for v in abl["pr_auc"]],
+                    textposition="outside",
+                )
             )
-            fig_abl.update_layout(xaxis_title="", yaxis_title="Test PR-AUC", yaxis_range=[max(0, abl["pr_auc"].min() - 0.04), abl["pr_auc"].max() + 0.03])
+            fig_abl.update_layout(
+                title="Channel-Drop Ablation Study (Mean ± SD, Multi-Seed)",
+                xaxis_title="",
+                yaxis_title="Test PR-AUC",
+                yaxis_range=[max(0, abl["pr_auc"].min() - 0.03), abl["pr_auc"].max() + 0.025],
+            )
             st.plotly_chart(_transparent_layout(fig_abl, theme, height=340), width="stretch")
             st.dataframe(abl, hide_index=True, width="stretch")
+            st.caption("Genuine input-channel removal across identical training budgets (`n=3` seeds). No formal statistical significance test is claimed from `n=3`.")
 
     unc = bundle.get("uncertainty_eval")
     if unc and "metrics" in unc:
@@ -164,7 +180,7 @@ def render_about_page(bundle: Dict[str, Any], theme: str) -> None:
     st.markdown('<div class="section-title">Key Research Limitations & Future Work</div>', unsafe_allow_html=True)
     st.markdown(
         """
-        - **Geographic Transferability**: While trained on real Chicago arterial data due to restricted access to Indian e-DAR/iRAD GPS microdata, road user mix (e.g., two-wheelers, mountainous terrain in J&K) and traffic enforcement differ substantially. Direct deployment in Jammu & Kashmir requires fine-tuning on authorized local crash microdata via the provided adapter.
+        - **Fixed-Network Temporal Forecasting Scope (No Regional Transfer Claim):** All `90` train-selected Chicago grid cells overlap identically across train, validation, and test splits. Results validate **temporal forecasting on a fixed monitored urban network** only — they do **not** establish generalization to unseen road corridors, India, or Jammu & Kashmir. Direct local deployment requires fine-tuning on authorized regional microdata via the provided adapter.
         - **Unobserved Exposure**: Hourly traffic volume (AADT/loop-detector counts), real-time work zones, and driver behavior are not openly available at citywide grid resolution; historical crash rates and rush-hour indicators act as imperfect proxies.
         - **Correlational Attributions**: SHAP and Integrated Gradients explain model behavior, not causal mechanisms. Interventions should always be validated by traffic engineers.
         - **Point Weather Grid**: Open-Meteo provides central-corridor hourly weather; hyper-local microclimates (e.g., lake-effect snow/fog pockets) are partially smoothed.

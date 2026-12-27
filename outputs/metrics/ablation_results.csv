@@ -1,6 +1,6 @@
-variant,pr_auc,roc_auc,f1,false_alarm_rate,brier_score
-Full CNN-LSTM-Attention (Baseline DL),0.2642,0.7348,0.308,0.1635,0.2066
-w/o Spatial 2D CNN,0.2665,0.7365,0.3068,0.1428,0.2065
-w/o Temporal Attention,0.2685,0.7368,0.31,0.1577,0.2036
-w/o Weather Features,0.2678,0.7383,0.3149,0.1543,0.1991
-w/o OSM Road Topology,0.2645,0.7341,0.308,0.1408,0.1959
+variant,n_seeds,num_features,num_params,pr_auc,pr_auc_std,roc_auc,roc_auc_std,f1,f1_std,false_alarm_rate,false_alarm_rate_std,brier_cal,brier_cal_std,ece_cal,ece_cal_std
+Full CNN-LSTM-Attention,3,34,84757,0.2654,0.0011,0.7323,0.0008,0.3066,0.0029,0.1474,0.0064,0.0868,0.0001,0.0035,0.0006
+w/o Spatial 2D CNN,3,34,80869,0.2649,0.0011,0.7319,0.001,0.3072,0.0015,0.1391,0.0048,0.0869,0.0002,0.0045,0.0018
+w/o Temporal Attention,3,34,82645,0.2685,0.0004,0.7342,0.0003,0.3092,0.0032,0.1581,0.0133,0.0867,0.0,0.0042,0.0018
+w/o Weather Features,3,25,81355,0.2679,0.0006,0.7355,0.0004,0.3104,0.0027,0.1364,0.0185,0.0866,0.0,0.0026,0.0005
+w/o OSM Road Topology,3,28,82489,0.265,0.0007,0.7318,0.0007,0.3082,0.0015,0.1529,0.0046,0.0869,0.0,0.0029,0.0013

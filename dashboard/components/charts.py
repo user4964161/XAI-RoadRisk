@@ -156,12 +156,24 @@ def plot_contribution_bar(
     return _transparent_layout(fig, theme, height=max(320, 28 * top_n + 80))
 
 
-def plot_perm_vs_temp_bar(decomp: Dict[str, float], title: str = "Permanent vs Temporary Risk Share", theme: str = "Dark") -> go.Figure:
+def plot_perm_vs_temp_bar(
+    decomp: Dict[str, Any],
+    title: str = "Associational Attribution Share (Non-Causal)",
+    theme: str = "Dark",
+) -> go.Figure:
     fig = go.Figure()
-    fig.add_trace(go.Bar(y=["Risk Share"], x=[decomp["permanent_pct"]], name="Permanent (Road & History)", orientation="h", marker_color="#6366F1", text=[f"{decomp['permanent_pct']:.1f}%"], textposition="inside"))
-    fig.add_trace(go.Bar(y=["Risk Share"], x=[decomp["temporary_pct"]], name="Temporary (Weather, Time & Recent)", orientation="h", marker_color="#0EA5E9", text=[f"{decomp['temporary_pct']:.1f}%"], textposition="inside"))
-    fig.update_layout(barmode="stack", title=title, xaxis_title="Share of Total Absolute Attribution (%)", xaxis_range=[0, 100])
-    return _transparent_layout(fig, theme, height=185)
+    if "spatiotemporal_prior_pct" in decomp:
+        perm_p = float(decomp["permanent_pct"])
+        prior_p = float(decomp["spatiotemporal_prior_pct"])
+        temp_p = float(decomp["temporary_pct"])
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[perm_p], name="Permanent (Static Road & Loc.)", orientation="h", marker_color="#6366F1", text=[f"{perm_p:.1f}%"], textposition="inside"))
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[prior_p], name="Spatio-Temporal Priors (Hist/Hour)", orientation="h", marker_color="#A855F7", text=[f"{prior_p:.1f}%"], textposition="inside"))
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[temp_p], name="Temporary (Weather, Time & Recent)", orientation="h", marker_color="#0EA5E9", text=[f"{temp_p:.1f}%"], textposition="inside"))
+    else:
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[decomp["permanent_pct"]], name="Permanent (Road & History)", orientation="h", marker_color="#6366F1", text=[f"{decomp['permanent_pct']:.1f}%"], textposition="inside"))
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[decomp["temporary_pct"]], name="Temporary (Weather, Time & Recent)", orientation="h", marker_color="#0EA5E9", text=[f"{decomp['temporary_pct']:.1f}%"], textposition="inside"))
+    fig.update_layout(barmode="stack", title=title, xaxis_title="Share of Total |Attribution| (%, Associational — Not Causal)", xaxis_range=[0, 100])
+    return _transparent_layout(fig, theme, height=195)
 
 
 def plot_attention_weights(weights: List[float], seq_len: int, theme: str = "Dark") -> go.Figure:
