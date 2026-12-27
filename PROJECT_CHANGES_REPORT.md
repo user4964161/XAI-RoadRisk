@@ -1,0 +1,180 @@
+# Project Changes Report — XAI-RoadRisk
+
+> **Append-Only Log Policy:** This report records every user request, what changed (**Before → After**), files added/modified, bugs fixed, and verification results. **Previous entries must never be overwritten or deleted** — every completed task is appended as a new numbered entry at the bottom of this file.
+
+---
+
+## Entry #001 — Initial Complete Implementation of XAI-RoadRisk
+
+- **Timestamp:** `2026-12-27 04:35 – 05:31 IST`
+- **User Prompt Summary:** Build the complete final year project *"Explainable Deep Learning Framework for Dynamic Road Accident Risk Assessment in Intelligent Transportation Systems"* — modular architecture, real data pipeline (evaluate India / J&K first), 5 models (incl. CNN-LSTM with Temporal Attention), SHAP + Integrated Gradients, Permanent vs. Temporary risk, What-If Simulator, MC Dropout confidence, Risk Surge Detection, Safety Recommendations, Risk History, optional Risk-Aware Route Comparison, 9-page Streamlit dashboard, automated tests, and documentation.
+
+### Before
+- Workspace `/home/rohit/Desktop/S8_Project` was completely empty (0 files, no virtual environment, no datasets, no models, no dashboard, no tests).
+
+### After
+Built a complete, modular, tested, end-to-end research platform powered by real public data and PyTorch CUDA (`torch 2.16.0+cu132`, **NVIDIA GeForce RTX 3050 Laptop GPU**):
+
+#### 1. Environment & Configuration
+- Created `.venv` (Python 3.12.3) and installed compatible ML, CUDA PyTorch, Captum, SHAP, XGBoost, GeoPandas, OSMnx, Folium, Plotly, Streamlit, and Pytest packages.
+- Created [config.yaml](file:///home/rohit/Desktop/S8_Project/config.yaml), [requirements.txt](file:///home/rohit/Desktop/S8_Project/requirements.txt), [pytest.ini](file:///home/rohit/Desktop/S8_Project/pytest.ini), and [README.md](file:///home/rohit/Desktop/S8_Project/README.md).
+- Created utilities: [src/utils/config.py](file:///home/rohit/Desktop/S8_Project/src/utils/config.py), [src/utils/logger.py](file:///home/rohit/Desktop/S8_Project/src/utils/logger.py).
+
+#### 2. Real Data Collection, Validation & Preprocessing
+- **India / Jammu & Kashmir Evaluation:** MoRTH e-DAR / iRAD GPS microdata is restricted to government agencies, and publicly available Indian datasets (`data.gov.in`, NCRB, J&K Traffic Police) only provide aggregate tables without GPS coordinates or hourly timestamps.
+- **Real Study Area Selected:** Central Chicago arterial corridor (`lat 41.83–41.94`, `lon -87.72–-87.60`, `2024-01-01` to `2025-12-31`). Added a generic CSV/TSV/Parquet adapter (`load_custom_accident_dataset`) for future drop-in India / J&K microdata.
+- Files created:
+  - [src/data/download.py](file:///home/rohit/Desktop/S8_Project/src/data/download.py) — Downloaded `67,547` real Chicago crashes (`85ca-t3if`), `17,544` hourly Open-Meteo weather observations (including real `visibility_m`), and `7,021` nodes / `17,948` edges from OpenStreetMap via OSMnx (`data/external/chicago_drive.graphml`). Wrote provenance manifest `data/raw/data_manifest.json`.
+  - [src/data/validate.py](file:///home/rohit/Desktop/S8_Project/src/data/validate.py) — Schema, coordinate bounds, duplicate ID, monotonicity, NaN/Inf, and forbidden post-accident leakage column audits.
+  - [src/data/preprocess.py](file:///home/rohit/Desktop/S8_Project/src/data/preprocess.py) — Built dense 3-hour spatiotemporal panel (`531,440` rows, `91` active arterial cells, `5,840` timesteps, `34` features: `10` permanent + `24` temporary). Strict chronological split (`train`: `371,735`, `val`: `79,807`, `test`: `79,898`; test positive rate `10.45%`). Training-only `StandardScaler` and historical priors.
+  - [src/features/sequences.py](file:///home/rohit/Desktop/S8_Project/src/features/sequences.py) — Causal lookback sequences `(T=8, F=34)` and `3×3` geographic neighbor spatial patches `(C=3, 3, 3)`.
+
+#### 3. Models, Training, Calibration & Ablation Studies
+- Files created:
+  - [src/models/baselines.py](file:///home/rohit/Desktop/S8_Project/src/models/baselines.py) — Historical Frequency, Logistic Regression, Random Forest, XGBoost.
+  - [src/models/cnn_lstm_attn.py](file:///home/rohit/Desktop/S8_Project/src/models/cnn_lstm_attn.py) — Multi-scale 1D Temporal CNN + 2-layer LSTM + Bahdanau Temporal Attention + compact 2D Spatial Neighbor CNN + Monte Carlo Dropout inference (`20` stochastic passes).
+  - [src/models/metrics.py](file:///home/rohit/Desktop/S8_Project/src/models/metrics.py) — PR-AUC, ROC-AUC, F1, Precision, Recall, False Alarm Rate, Brier Score, validation-only F1 threshold selection.
+  - [src/models/train.py](file:///home/rohit/Desktop/S8_Project/src/models/train.py) — End-to-end training, Platt calibration on validation logits, surge flagging, confidence scoring, and 4 systematic ablation studies.
+  - [scripts/run_pipeline.py](file:///home/rohit/Desktop/S8_Project/scripts/run_pipeline.py) — One-command orchestrator (`download → preprocess → train → xai`).
+
+**Verified Chronological Test-Set Metrics (`79,898` rows, `8,352` positive):**
+
+| Model | PR-AUC | ROC-AUC | F1 | Precision | Recall | False Alarm Rate | Brier Score | Val Threshold |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| CNN-LSTM-Attention | **0.2683** | 0.7371 | 0.3082 | **0.2551** | 0.3891 | **0.1326** | 0.2051 | 0.6495 |
+| XGBoost | 0.2679 | **0.7374** | **0.3094** | 0.2453 | 0.4191 | 0.1505 | 0.2039 | 0.6219 |
+| Random Forest | 0.2663 | 0.7363 | 0.3072 | 0.2366 | 0.4379 | 0.1649 | 0.1902 | 0.5887 |
+| Logistic Regression | 0.2583 | 0.7255 | 0.2976 | 0.2261 | 0.4351 | 0.1738 | 0.2075 | 0.5919 |
+| Historical Frequency | 0.2527 | 0.7239 | 0.3022 | 0.2178 | **0.4934** | 0.2068 | **0.0866** | 0.1487 |
+
+**Verified Ablation Study (`outputs/metrics/ablation_results.csv`):**
+
+| Variant | PR-AUC | ROC-AUC | F1 | False Alarm Rate | Brier Score |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Full CNN-LSTM-Attention (Baseline DL) | **0.2683** | 0.7371 | 0.3082 | **0.1326** | 0.2051 |
+| w/o Spatial 2D CNN | 0.2653 | 0.7361 | 0.3081 | 0.1414 | 0.1975 |
+| w/o Temporal Attention | 0.2672 | 0.7373 | 0.3072 | 0.1420 | 0.2100 |
+| w/o Weather Features | 0.2678 | 0.7383 | 0.3137 | 0.1495 | 0.1991 |
+| w/o OSM Road Topology | 0.2657 | 0.7342 | 0.3084 | 0.1515 | 0.1957 |
+
+**Calibrated Risk & Confidence Thresholds (`outputs/metrics/thresholds.json`):**
+- `risk_low_threshold`: `0.098`, `risk_high_threshold`: `0.2095`
+- `surge_delta_threshold`: `0.08`, `surge_ratio_threshold`: `1.75`
+- `mc_std_high_conf_max`: `0.03022`, `mc_std_med_conf_max`: `0.04149`
+- Test prediction distribution (`79,898` rows): `LOW = 43,082`, `MEDIUM = 28,076`, `HIGH = 8,740`; `confidence`: `HIGH = 31,247`, `MEDIUM = 32,671`, `LOW = 15,980`; `3,629` surge alerts.
+
+#### 4. Explainable AI, Risk Engine & Recommendations
+- Files created:
+  - [src/explainability/xai.py](file:///home/rohit/Desktop/S8_Project/src/explainability/xai.py) — SHAP (`TreeExplainer` on XGBoost), Captum Integrated Gradients on PyTorch `CNN-LSTM-Attention`, Permanent vs. Temporary risk decomposition, Faithfulness & Stability audits.
+    - **Global Permanent / Temporary split:** `51.75%` Permanent / `48.25%` Temporary.
+    - **SHAP Faithfulness Ratio:** `6.95×` (`0.1632` top-5 deletion shift vs. `0.0235` random).
+    - **IG Faithfulness Ratio:** `3.02×` (`0.1554` top-5 deletion shift vs. `0.0515` random).
+    - **SHAP Stability (Spearman, σ=0.05):** `0.8044 ± 0.1041`.
+    - **SHAP ↔ IG Global Rank Agreement:** `0.4176`.
+  - [src/risk/engine.py](file:///home/rohit/Desktop/S8_Project/src/risk/engine.py) — Unified runtime engine (`predict_single`, `explain_single`, `run_what_if` using the real trained neural network + MC Dropout, `compare_routes` using OSMnx + Dijkstra).
+  - [src/recommendations/rules.py](file:///home/rohit/Desktop/S8_Project/src/recommendations/rules.py) — Transparent rule-based recommendation engine (surge, ice/snow, frost, rain/wet road, fog/low visibility, wind, darkness, incident spillover, peak-hour signals, permanent road-safety audit).
+
+#### 5. 9-Page Interactive Dashboard
+- Files created:
+  - [dashboard/app.py](file:///home/rohit/Desktop/S8_Project/dashboard/app.py) (Dark/Light theme switcher, sidebar readiness indicators, 9 pages).
+  - [dashboard/components/ui.py](file:///home/rohit/Desktop/S8_Project/dashboard/components/ui.py), [dashboard/components/charts.py](file:///home/rohit/Desktop/S8_Project/dashboard/components/charts.py).
+  - [dashboard/pages_views/monitoring.py](file:///home/rohit/Desktop/S8_Project/dashboard/pages_views/monitoring.py) (Overview + Live-Style Risk Monitoring + OSMnx Route Comparison).
+  - [dashboard/pages_views/analysis_sim.py](file:///home/rohit/Desktop/S8_Project/dashboard/pages_views/analysis_sim.py) (Accident Risk Analysis "Why This Road?" + What-If Simulator).
+  - [dashboard/pages_views/xai_recs_hist.py](file:///home/rohit/Desktop/S8_Project/dashboard/pages_views/xai_recs_hist.py) (Explainable AI Dashboard + Safety Recommendations + Risk History).
+  - [dashboard/pages_views/perf_about.py](file:///home/rohit/Desktop/S8_Project/dashboard/pages_views/perf_about.py) (Model Performance & Ablations + About Project).
+
+#### 6. Bugs Caught & Fixed During Build
+| Issue | Before | After |
+| :--- | :--- | :--- |
+| Cross-cell rolling leakage risk in `preprocess.py` | `grp.shift(1).rolling(4).sum()` rolled across cell boundaries | Changed to `panel.groupby("cell_id")["lag_crash_1"].transform(lambda s: s.rolling(...).sum())` |
+| Open-Meteo `archive` API timed out on `visibility` | Used `archive-api.open-meteo.com` (hung/no visibility) | Switched to `historical-forecast-api.open-meteo.com/v1/forecast` returning real `visibility_m` in `America/Chicago` time |
+| Extreme NWP convective rainfall spike (`129.2 mm/hr`) | Unclipped precipitation spikes distorted scaling & gradients | Clipped `rain_mm` / `precipitation_mm` to `[0.0, 35.0]` mm/3h |
+| Slow pip resolution with `--extra-index-url cu124` | Single combined install stalled at 235 MB after 5 min | Split installation: core packages first, then `torch` + `captum` (`2.16.0+cu132`, CUDA working) |
+| `pytest` `ModuleNotFoundError: No module named 'src'` | No `pytest.ini` path configuration | Added `pytest.ini` with `pythonpath = .` → `8/8 passed` |
+| `CartoDB` tile API-key warning in Folium 1.0 | `CartoDB positron` / `dark_matter` tiles | Switched to free `OpenStreetMap` tiles in `dashboard/components/charts.py` |
+| Streamlit `use_container_width` deprecation warning | `use_container_width=True` in `pages_views/*.py` | Replaced with `width="stretch"` |
+| Minor code hygiene | Missing `Any` import in `sequences.py`, unused variable in `train.py` and `xai_recs_hist.py`, dead `go.Figure()` line in `charts.py`, geographic `.centroid` warning in `download.py` | Cleaned up all 5 items |
+
+#### 7. Verification
+- `.venv/bin/pytest -v` → **`8/8 passed`** ([tests/test_core.py](file:///home/rohit/Desktop/S8_Project/tests/test_core.py)).
+- Full `RiskAssessmentEngine` smoke test passed (`explain_single`, `run_what_if`, `compare_routes`).
+- Streamlit `AppTest` sweep → **`9/9` pages passed with `0` exceptions**.
+- Streamlit server started on `http://127.0.0.1:8501` (`HTTP 200`, health check `HTTP 200`). *(Note: stopped later due to server restart; relaunch with `.venv/bin/streamlit run dashboard/app.py`.)*
+
+---
+
+## Entry #002 — Created Append-Only Project Changes Report
+
+- **Timestamp:** `2026-12-27 18:54 IST`
+- **User Prompt Summary:** Requested a report of everything done so far and asked to create a persistent report named `project changes report` that tracks every prompt/request, **Before → After** details, and **appends** new completed tasks without ever overwriting previous entries.
+
+### Before
+- No dedicated `PROJECT_CHANGES_REPORT.md` changelog existed in the project root.
+
+### After
+- Created [PROJECT_CHANGES_REPORT.md](file:///home/rohit/Desktop/S8_Project/PROJECT_CHANGES_REPORT.md) with a strict append-only policy.
+- Verified exact on-disk workspace files, metrics (`model_comparison.csv`, `ablation_results.csv`, `xai_validation.json`, `thresholds.json`), `data_manifest.json`, and `dataset_summary.json` before recording them in Entry #001.
+- Noted server restart stopped the background Streamlit daemon (`task-127`).
+
+### Files Added / Modified
+- Added: [PROJECT_CHANGES_REPORT.md](file:///home/rohit/Desktop/S8_Project/PROJECT_CHANGES_REPORT.md)
+
+---
+
+## Entry #003 — Initial Git & GitHub Version Control Setup
+
+- **Timestamp:** `2026-12-27 19:03 IST`
+- **User Prompt Summary:** Set up professional Git & GitHub version control workflow for XAI-RoadRisk: inspect repo/secrets, initialize safely on `main`, create `.gitignore`, `.env.example`, `CONTRIBUTING.md`, update `README.md`, leave `LICENSE` until confirmed, do not invent a remote URL, verify tests/diff, and require explicit approval before every commit/push.
+
+### Before
+- Project directory `/home/rohit/Desktop/S8_Project` was **not** a Git repository (`fatal: not a git repository`).
+- No `.gitignore`, `.env.example`, or `CONTRIBUTING.md` existed.
+- Global Git identity was already configured (`Rohit Kangotra <rohitkangotra11@gmail.com>`).
+- Workspace contained large generated artifacts (`.venv/` `6.6G`, `cache/` `12M`, `data/` `31M`, `outputs/models/random_forest.joblib` `80M`).
+
+### After
+- Initialized Git safely on branch `main` (`git init -b main`) — no existing history overwritten.
+- Performed secret & `.env` scan across source, dashboard, scripts, config, and docs: **no secrets, API keys, passwords, tokens, or `.env` files found**.
+- Created professional `.gitignore` excluding `.venv/`, caches, logs, `.env`, secrets, raw/processed Parquet files, OSMnx GraphML (`9.7M`), and model binaries (`outputs/models/*`, incl. `80M` `random_forest.joblib`), while keeping lightweight provenance JSONs (`data/raw/data_manifest.json`, `data/processed/dataset_summary.json`), evaluation metrics (`outputs/metrics/*`), and XAI summaries (`outputs/shap/*`) tracked.
+- **Git LFS decision:** Not needed (`git-lfs` not installed, and total tracked repository size is only **`460K`** across `54` files since large data/models reproduce via `scripts/run_pipeline.py`).
+- Created `.env.example` with optional blank placeholders (no real secrets).
+- Created `CONTRIBUTING.md` documenting branch strategy, Conventional Commits, leakage/integrity checklist, and local verification steps.
+- Updated `README.md` with a **Version Control & Contributing** section.
+- Intentionally **did not** create `LICENSE` or add a GitHub remote URL pending user confirmation.
+- **Commit status:** Uncommitted / awaiting explicit user approval before committing and pushing.
+
+### Files Added / Modified
+- Added: `.gitignore`, `.env.example`, `CONTRIBUTING.md`
+- Modified: `README.md`, `PROJECT_CHANGES_REPORT.md` (appended Entry #003)
+
+### Tests & Verification
+- `.venv/bin/pytest -v` → **`8/8 passed`** in `4.46s`.
+- `git status -uall --short` → verified `54` clean files totaling **`460K`** (no `.venv/`, no `cache/`, no `.parquet`, no `.joblib`/`.pt`, no secrets).
+- `git remote -v` → none configured yet (awaiting GitHub repository URL).
+- Git commit hash: *pending approval*.
+
+---
+
+## Entry #004 — Configured GitHub Remote `origin` & Inspected `origin/main`
+
+- **Timestamp:** `2026-12-27 19:09 IST`
+- **User Prompt Summary:** Provided GitHub repository URL `https://github.com/user4964161/XAI-RoadRisk.git`.
+
+### Before
+- No Git remote configured.
+- Remote repository state unknown.
+
+### After
+- Added remote `origin` → `https://github.com/user4964161/XAI-RoadRisk.git`.
+- Verified connectivity via `git ls-remote origin` and ran a non-destructive `git fetch origin`.
+- Discovered existing commit `50ebc21` (`Initial commit`) on `origin/main` containing only a 2-line stub `README.md` (no `LICENSE` file).
+- Local files were **not** modified, overwritten, committed, or pushed. When approved, local commits will be cleanly stacked on top of `50ebc21` (no force-push, preserving remote history).
+
+### Files Added / Modified
+- Modified: `PROJECT_CHANGES_REPORT.md` (appended Entry #004)
+- Git config: added `remote.origin.url = https://github.com/user4964161/XAI-RoadRisk.git`
+
+### Tests & Verification
+- `git remote -v` → confirmed `origin` fetch/push URLs.
+- `git fetch origin` → succeeded (`50ebc21 Initial commit` fetched to `origin/main`).
+- Git commit hash: *pending explicit approval*.
