@@ -63,15 +63,15 @@ def render_road_analysis_page(bundle: Dict[str, Any], theme: str) -> None:
         )
     with k3:
         st.markdown(
-            f'<div class="kpi-card"><div class="kpi-label">Prediction Confidence</div>'
-            f'<div class="kpi-value">{badge_html(p["confidence_level"])}</div>'
-            f'<div class="kpi-sub">MC σ = {p["mc_std"]:.4f} • n={p["train_crash_count"]} train crashes</div></div>',
+            f'<div class="kpi-card"><div class="kpi-label">MC Dispersion / Coverage</div>'
+            f'<div class="kpi-value">{p["mc_std"]:.4f}</div>'
+            f'<div class="kpi-sub">History: {p["data_coverage"]} (n={p["train_crash_count"]}) • Logit σ={p["mc_logit_std"]:.3f}</div></div>',
             unsafe_allow_html=True,
         )
     with k4:
         render_kpi_card("Permanent vs Temp", f"{decomp['permanent_pct']:.0f}% / {decomp['temporary_pct']:.0f}%", "Share of |SHAP| attribution mass")
 
-    st.caption(f"**Uncertainty Note (distinct from accident probability):** {p['confidence_note']}")
+    st.caption(f"**Uncertainty Note (raw dispersion ≠ calibrated confidence):** {p['uncertainty_note']}")
 
     # Permanent vs Temporary breakdown bar
     st.plotly_chart(plot_perm_vs_temp_bar(decomp, "Permanent vs Temporary Risk Decomposition (SHAP)", theme=theme), width="stretch")
@@ -172,7 +172,7 @@ def render_what_if_page(bundle: Dict[str, Any], theme: str) -> None:
         arrow = "▲" if delta_pp > 0.05 else ("▼" if delta_pp < -0.05 else "•")
         render_kpi_card("Risk Change (Δ)", f"{arrow} {delta_pp:+.2f} pp", f"Raw DL Δ: {sim['delta_raw_prob']:+.3f} | XGB Δ: {sim['delta_xgb_prob']:+.3f}")
     with k4:
-        render_kpi_card("Simulated Confidence", f"{s['confidence_level']}", f"90% CI: {s['ci_low']:.1%} – {s['ci_high']:.1%}")
+        render_kpi_card("MC Dispersion / Coverage", f"{s['mc_std']:.4f}", f"History: {s['data_coverage']} • 90% MC range: {s['ci_low']:.1%} – {s['ci_high']:.1%}")
 
     c_left, c_right = st.columns([1.2, 1])
     with c_left:

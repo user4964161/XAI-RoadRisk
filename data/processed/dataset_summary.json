@@ -60,5 +60,8 @@
   },
   "grid_lat_step": 0.011,
   "grid_lon_step": 0.012,
-  "leakage_audit_passed": true
+  "weather_lag_buckets": 1,
+  "weather_strictly_past": true,
+  "leakage_audit_passed": true,
+  "seq_len_note": "Sequence models skip the first 7 timestamps per cell inside the train split."
 }

@@ -178,3 +178,60 @@ Built a complete, modular, tested, end-to-end research platform powered by real 
 - `git remote -v` → confirmed `origin` fetch/push URLs.
 - `git fetch origin` → succeeded (`50ebc21 Initial commit` fetched to `origin/main`).
 - Git commit hash: *pending explicit approval*.
+
+---
+
+## Entry #005 — Independent Read-Only Technical Audit
+
+- **Timestamp:** `2026-12-27 19:22 IST`
+- **User Prompt Summary:** Perform a strict independent technical audit across 11 areas (temporal leakage, target definition, spatial leakage, feature engineering, model evaluation, ablation studies, explainability, uncertainty, What-If simulator, risk-aware routing, reproducibility), save report as `TECHNICAL_AUDIT_REPORT.md`, preserve `PROJECT_CHANGES_REPORT.md`, and do **not** modify existing project code.
+
+### Before
+- No independent technical audit report existed; earlier build report summarized happy-path checks without checking same-window weather, What-If `hist_cell_hour_rate` staleness, MC Dropout error correlation, or apples-to-apples calibration.
+
+### After
+- Executed comprehensive read-only verification scripts against actual saved Parquet datasets, scaler, model predictions, SHAP/IG artifacts, What-If engine, and OSMnx router.
+- Saved full evidence-backed audit to [TECHNICAL_AUDIT_REPORT.md](file:///home/rohit/Desktop/S8_Project/TECHNICAL_AUDIT_REPORT.md) documenting **`14` concrete findings**: `3 High` (**F-01** same-window weather, **F-02** stale `hist_cell_hour_rate` in `run_what_if()`, **F-03** negative MC Dropout error correlation), `7 Medium` (**F-04**–**F-10**), and `4 Low` (**F-11**–**F-14**).
+- Confirmed **zero existing source code, config, dataset, model, or dashboard files were modified**.
+
+### Files Added / Modified
+- Added: [TECHNICAL_AUDIT_REPORT.md](file:///home/rohit/Desktop/S8_Project/TECHNICAL_AUDIT_REPORT.md)
+- Modified: `PROJECT_CHANGES_REPORT.md` (appended Entry #005 only; all previous entries preserved)
+
+### Tests & Verification
+- `.venv/bin/pytest -v` → **`8/8 passed`** in `2.64s`.
+- Verified metric reproduction from `data/processed/test_predictions.parquet` (exact match to 4 decimals on PR-AUC/ROC-AUC/Brier; `±0.0001` `float32` rounding diffs noted on F1/FAR).
+- Git commit status: *uncommitted / pending user approval*.
+
+---
+
+## Entry #006 — P0 Critical Remediation (F-01, F-02, F-03) on `fix/p0-research-validity`
+
+- **Timestamp:** `2026-12-27 19:42 IST`
+- **User Prompt Summary:** Implement the three P0 High-severity audit findings (**F-01** same-window weather leakage, **F-02** stale `hist_cell_hour_rate` in What-If Simulator, **F-03** misleading MC Dropout confidence labels) on branch `fix/p0-research-validity`, add regression tests, retrain & regenerate artifacts, update dashboard labels, update `README.md`, and write `P0_REMEDIATION_REPORT.md`. Do not push or start P1 without approval.
+
+### Before
+- Weather at bucket `t` used contemporaneous hours `[t, t+1h, t+2h]` inside the outcome window (with `.bfill()`).
+- `run_what_if()` froze `hist_cell_hour_rate` at the baseline hour and used unseeded MC Dropout draws.
+- Raw MC Dropout `mc_std` was negatively correlated with error (`ρ = -0.1969`) yet labeled `HIGH/MEDIUM/LOW Prediction Confidence`.
+- Pre-P0 headline PR-AUC: `CNN-LSTM-Attention = 0.2683`, `XGBoost = 0.2679`, `Random Forest = 0.2663`.
+
+### After
+- **F-01:** Shifted weather aggregation forward by `+3h` (`weather_obs_max_ts < time_bucket`, `min_gap_h = 1.0`, `max_gap_h = 1.0` across all `531,440` rows; dropped `.bfill()`). Saved training-only `data/processed/cell_hour_priors.parquet` (`728` rows). Retrained all 5 models + 4 ablations + XAI.
+  - **Post-P0 test PR-AUC:** **XGBoost `0.2683`** (ROC-AUC **`0.7381`**), Random Forest `0.2655` (**F1 `0.3095`**), CNN-LSTM-Attention `0.2642` (ROC-AUC `0.7348`, F1 `0.3080`, FAR `0.1635`, calibrated Brier `0.08605`), Logistic Regression `0.2582`, Historical Frequency `0.2527`.
+  - **Post-P0 XAI:** SHAP faithfulness **`7.05×`**, IG faithfulness **`4.10×`**, SHAP stability **`0.7996 ± 0.1258`**, SHAP↔IG agreement **`0.3323`**.
+- **F-02:** `run_what_if()` loads `cell_hour_priors.parquet`, snaps `hour` to 3-hour bucket, updates `hist_cell_hour_rate` consistently, overrides changed inputs only, and uses `torch.random.fork_rng(devices=[])` + fixed seed (`Unchanged Baseline`: `Δ = +0.0000`; `Night 3AM`: prior `0.5675 → 0.1855`, `xgb Δ = -0.3707`).
+- **F-03:** Added `std_logit`, `pred_entropy`, and `mutual_info` (BALD) plus `evaluate_uncertainty_metric()` (`outputs/metrics/uncertainty_evaluation.json`). Confirmed all epistemic MC Dropout signals correlate negatively with squared error (`ρ = -0.2219` to `-0.5992`, `AURC = 0.09098–0.10194`) vs aleatoric baseline `p*(1-p)` (`ρ = +0.9115`, `AURC = 0.04180`). Removed misleading `confidence_level` / `Prediction Confidence` labels from predictions and dashboard; replaced with transparent `data_coverage` + raw MC dispersion (`prob σ`, `logit σ`, `BALD MI`).
+
+### Bugs Fixed
+- Replaced `torch.fork_rng` (non-existent attribute in `torch 2.16.0`) with `torch.random.fork_rng` in `src/risk/engine.py`.
+- Synced `outputs/metrics/thresholds.json` keys (`mc_std_lower_max`, `mc_std_moderate_max`, `epistemic_reliable_for_confidence_labels`) with updated `src/models/train.py`.
+
+### Files Added / Modified
+- Added: `tests/test_p0_remediation.py`, `P0_REMEDIATION_REPORT.md`, `outputs/metrics/uncertainty_evaluation.json` (plus untracked local `data/processed/cell_hour_priors.parquet`)
+- Modified: `src/data/preprocess.py`, `src/models/cnn_lstm_attn.py`, `src/models/metrics.py`, `src/models/train.py`, `src/risk/engine.py`, `dashboard/components/charts.py`, `dashboard/components/ui.py`, `dashboard/pages_views/monitoring.py`, `dashboard/pages_views/analysis_sim.py`, `dashboard/pages_views/xai_recs_hist.py`, `dashboard/pages_views/perf_about.py`, `outputs/metrics/*`, `outputs/shap/*`, `data/processed/dataset_summary.json`, `README.md`, `PROJECT_CHANGES_REPORT.md` (appended Entry #006)
+
+### Tests & Verification
+- `.venv/bin/pytest -v` → **`13/13 passed`** in `3.96s`.
+- Streamlit `AppTest` sweep → **`9/9` dashboard pages passed (`0` exceptions)**.
+- Git commit status: *uncommitted on branch `fix/p0-research-validity`; pending user approval (do not push without approval)*.

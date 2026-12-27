@@ -39,7 +39,12 @@ from src.models.baselines import (
     build_xgboost,
 )
 from src.models.cnn_lstm_attn import SpatioTemporalCNNLSTMAttention
-from src.models.metrics import compute_classification_metrics, compute_pr_curve_points, find_best_f1_threshold
+from src.models.metrics import (
+    compute_classification_metrics,
+    compute_pr_curve_points,
+    evaluate_uncertainty_metric,
+    find_best_f1_threshold,
+)
 from src.utils.config import get_device, load_config, resolve_path
 from src.utils.logger import get_logger
 
@@ -176,7 +181,7 @@ def _predict_torch_batched(
     """Batched inference supporting deterministic or MC Dropout uncertainty estimation."""
     model.eval()
     n = len(X_seq)
-    means, stds, attns = [], [], []
+    means, stds, l_stds, entropies, mis, attns = [], [], [], [], [], []
     for i in range(0, n, batch_size):
         bx = torch.from_numpy(X_seq[i : i + batch_size]).to(device)
         bsp = torch.from_numpy(X_sp[i : i + batch_size]).to(device) if use_spatial else None
@@ -184,17 +189,27 @@ def _predict_torch_batched(
             out = model.predict_proba_mc(bx, bsp, n_samples=mc_samples)
             means.append(out["mean_prob"])
             stds.append(out["std_prob"])
+            l_stds.append(out["std_logit"])
+            entropies.append(out["pred_entropy"])
+            mis.append(out["mutual_info"])
             attns.append(out["attention_weights"])
         else:
             with torch.no_grad():
                 logits, aw = model(bx, bsp, return_attention=True)
                 p = torch.sigmoid(logits).cpu().numpy().astype(np.float32)
             means.append(p)
-            stds.append(np.zeros_like(p))
+            zeros = np.zeros_like(p)
+            stds.append(zeros)
+            l_stds.append(zeros)
+            entropies.append(zeros)
+            mis.append(zeros)
             attns.append(aw.cpu().numpy().astype(np.float32))
     return {
         "mean_prob": np.concatenate(means),
         "std_prob": np.concatenate(stds),
+        "std_logit": np.concatenate(l_stds),
+        "pred_entropy": np.concatenate(entropies),
+        "mutual_info": np.concatenate(mis),
         "attention_weights": np.concatenate(attns),
     }
 
@@ -387,6 +402,55 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
     te_probs_cal = te_cal
     te_probs_raw = te_dl_out["mean_prob"]
     te_std = te_dl_out["std_prob"]
+    te_logit_std = te_dl_out["std_logit"]
+    te_entropy = te_dl_out["pred_entropy"]
+    te_mi = te_dl_out["mutual_info"]
+    te_y = tensors.y[te_mask].astype(int)
+
+    # F-03: Rigorous evaluation of ALL MC Dropout uncertainty signals vs. simple aleatoric baseline p*(1-p)
+    aleatoric_var = te_probs_cal * (1.0 - te_probs_cal)
+    dl_cal_thr = find_best_f1_threshold(tensors.y[va_mask], va_cal)
+    unc_eval = {
+        "calibrated_brier": round(float(np.mean((te_y - te_probs_cal) ** 2)), 5),
+        "raw_brier": round(float(np.mean((te_y - te_probs_raw) ** 2)), 5),
+        "dl_cal_val_threshold": round(float(dl_cal_thr), 4),
+        "metrics": {
+            "mc_std_prob": evaluate_uncertainty_metric(te_y, te_probs_cal, te_std, cls_threshold=dl_cal_thr),
+            "mc_std_logit": evaluate_uncertainty_metric(te_y, te_probs_cal, te_logit_std, cls_threshold=dl_cal_thr),
+            "mc_mutual_info": evaluate_uncertainty_metric(te_y, te_probs_cal, te_mi, cls_threshold=dl_cal_thr),
+            "mc_pred_entropy": evaluate_uncertainty_metric(te_y, te_probs_cal, te_entropy, cls_threshold=dl_cal_thr),
+            "baseline_aleatoric_p1mp": evaluate_uncertainty_metric(te_y, te_probs_cal, aleatoric_var, cls_threshold=dl_cal_thr),
+        },
+    }
+    # Determine empirically whether ANY pure epistemic MC Dropout signal meaningfully tracks error
+    best_epistemic_name = max(
+        ["mc_std_prob", "mc_std_logit", "mc_mutual_info"],
+        key=lambda k: unc_eval["metrics"][k]["auroc_high_sq_err"],
+    )
+    best_epi = unc_eval["metrics"][best_epistemic_name]
+    base_ale = unc_eval["metrics"]["baseline_aleatoric_p1mp"]
+    epistemic_reliable = bool(
+        best_epi["spearman_sq_err"] > 0.15
+        and best_epi["auroc_high_sq_err"] >= 0.60
+        and best_epi["aurc_brier"] < unc_eval["calibrated_brier"]
+    )
+    unc_eval["best_epistemic_signal"] = best_epistemic_name
+    unc_eval["epistemic_reliable_for_confidence_labels"] = epistemic_reliable
+    unc_eval["interpretation_note"] = (
+        "MC Dropout epistemic dispersion passed empirical error-correlation checks."
+        if epistemic_reliable
+        else (
+            f"No MC Dropout epistemic signal reliably predicts calibrated error better than aleatoric baseline "
+            f"(best={best_epistemic_name}: spearman_sq_err={best_epi['spearman_sq_err']}, "
+            f"auroc_high_sq_err={best_epi['auroc_high_sq_err']}, aurc={best_epi['aurc_brier']} vs "
+            f"aleatoric baseline aurc={base_ale['aurc_brier']}). "
+            "UI presents raw MC dispersion & data-history coverage instead of HIGH/MEDIUM/LOW confidence labels."
+        )
+    )
+    with open(metrics_dir / "uncertainty_evaluation.json", "w", encoding="utf-8") as fh:
+        json.dump(unc_eval, fh, indent=2)
+    LOGGER.info("F-03 Uncertainty Evaluation: best=%s | reliable=%s | note=%s", best_epistemic_name, epistemic_reliable, unc_eval["interpretation_note"])
+
     # Calibrated thresholds mapped from quantiles/config so LOW/MEDIUM/HIGH are meaningful & non-empty
     q_low = float(np.quantile(va_cal, 0.50))
     q_high = float(np.quantile(va_cal, 0.85))
@@ -397,10 +461,13 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
         {
             "cell_id": tensors.cell_ids[te_mask],
             "time_bucket": pd.to_datetime(tensors.timestamps[te_mask]),
-            "y_true": tensors.y[te_mask].astype(int),
+            "y_true": te_y,
             "dl_prob_raw": te_probs_raw,
             "dl_risk_score": te_probs_cal,
             "mc_std": te_std,
+            "mc_logit_std": te_logit_std,
+            "mc_mutual_info": te_mi,
+            "mc_pred_entropy": te_entropy,
             "xgb_prob": test_preds["XGBoost"],
             "rf_prob": test_preds["Random Forest"],
             "lr_prob": test_preds["Logistic Regression"],
@@ -429,15 +496,18 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
     ratio_thr = float(risk_cfg["surge_ratio_threshold"])
     pred_df["is_surge"] = ((pred_df["risk_delta"] >= delta_thr) & (pred_df["risk_ratio"] >= ratio_thr))
 
-    # Confidence badge based on MC Dropout uncertainty & training sample coverage
+    # F-03: Replace misleading confidence badges with transparent history-coverage flag + raw MC dispersion
     train_counts = cell_meta.set_index("cell_id")["train_crash_count"].to_dict()
     pred_df["train_crash_count"] = pred_df["cell_id"].map(train_counts).fillna(0)
+    min_hist = float(risk_cfg["min_history_for_high_conf"])
+    pred_df["data_coverage"] = np.where(pred_df["train_crash_count"] >= min_hist, "ADEQUATE", "LIMITED")
     std_q33 = float(np.quantile(te_std, 0.40))
     std_q66 = float(np.quantile(te_std, 0.80))
-    pred_df["confidence_level"] = np.where(
-        (pred_df["mc_std"] <= std_q33) & (pred_df["train_crash_count"] >= float(risk_cfg["min_history_for_high_conf"])),
-        "HIGH",
-        np.where(pred_df["mc_std"] <= std_q66, "MEDIUM", "LOW"),
+    # Keep `uncertainty_note` column instead of mislabeling MC std as calibrated confidence
+    pred_df["mc_dispersion_band"] = np.where(
+        pred_df["mc_std"] <= std_q33,
+        "LOWER",
+        np.where(pred_df["mc_std"] <= std_q66, "MODERATE", "HIGHER"),
     )
 
     # Merge essential contextual columns for fast dashboard rendering
@@ -456,8 +526,9 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
         "risk_high_threshold": risk_high_t,
         "surge_delta_threshold": round(delta_thr, 4),
         "surge_ratio_threshold": ratio_thr,
-        "mc_std_high_conf_max": round(std_q33, 5),
-        "mc_std_med_conf_max": round(std_q66, 5),
+        "mc_std_lower_max": round(std_q33, 5),
+        "mc_std_moderate_max": round(std_q66, 5),
+        "epistemic_reliable_for_confidence_labels": epistemic_reliable,
     }
     with open(metrics_dir / "thresholds.json", "w", encoding="utf-8") as fh:
         json.dump(thresholds_meta, fh, indent=2)

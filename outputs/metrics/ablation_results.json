@@ -1,42 +1,42 @@
 [
   {
     "variant": "Full CNN-LSTM-Attention (Baseline DL)",
-    "pr_auc": 0.2683,
-    "roc_auc": 0.7371,
-    "f1": 0.3082,
-    "false_alarm_rate": 0.1326,
-    "brier_score": 0.2051
+    "pr_auc": 0.2642,
+    "roc_auc": 0.7348,
+    "f1": 0.308,
+    "false_alarm_rate": 0.1635,
+    "brier_score": 0.2066
   },
   {
     "variant": "w/o Spatial 2D CNN",
-    "pr_auc": 0.2653,
-    "roc_auc": 0.7361,
-    "f1": 0.3081,
-    "false_alarm_rate": 0.1414,
-    "brier_score": 0.1975
+    "pr_auc": 0.2665,
+    "roc_auc": 0.7365,
+    "f1": 0.3068,
+    "false_alarm_rate": 0.1428,
+    "brier_score": 0.2065
   },
   {
     "variant": "w/o Temporal Attention",
-    "pr_auc": 0.2672,
-    "roc_auc": 0.7373,
-    "f1": 0.3072,
-    "false_alarm_rate": 0.142,
-    "brier_score": 0.21
+    "pr_auc": 0.2685,
+    "roc_auc": 0.7368,
+    "f1": 0.31,
+    "false_alarm_rate": 0.1577,
+    "brier_score": 0.2036
   },
   {
     "variant": "w/o Weather Features",
     "pr_auc": 0.2678,
     "roc_auc": 0.7383,
-    "f1": 0.3137,
-    "false_alarm_rate": 0.1495,
+    "f1": 0.3149,
+    "false_alarm_rate": 0.1543,
     "brier_score": 0.1991
   },
   {
     "variant": "w/o OSM Road Topology",
-    "pr_auc": 0.2657,
-    "roc_auc": 0.7342,
-    "f1": 0.3084,
-    "false_alarm_rate": 0.1515,
-    "brier_score": 0.1957
+    "pr_auc": 0.2645,
+    "roc_auc": 0.7341,
+    "f1": 0.308,
+    "false_alarm_rate": 0.1408,
+    "brier_score": 0.1959
   }
 ]

@@ -137,7 +137,7 @@ def render_recommendations_page(bundle: Dict[str, Any], theme: str) -> None:
         recs = generate_recommendations(row.to_dict(), risk_level=str(row["risk_level"]), is_surge=bool(row["is_surge"]))
         header_badges = f"{badge_html(str(row['risk_level']))} &nbsp;" + (badge_html("SURGE", "CRITICAL") if row["is_surge"] else "")
         with st.expander(f"{row['road_name']} ({row['cell_id']}) — Risk {row['dl_risk_score']:.1%} [{row['risk_level']}]", expanded=bool(row["is_surge"] or row["risk_level"] == "HIGH")):
-            st.markdown(f"{header_badges} &nbsp; Confidence: **{row['confidence_level']}** | Rain: **{row['rain_mm']:.1f} mm** | Vis: **{row['visibility_m']:.0f} m** | Temp: **{row['temperature_c']:.1f}°C**", unsafe_allow_html=True)
+            st.markdown(f"{header_badges} &nbsp; History: **{row['data_coverage']}** | MC σ: **{row['mc_std']:.4f}** | Rain (prev 3h): **{row['rain_mm']:.1f} mm** | Vis: **{row['visibility_m']:.0f} m** | Temp: **{row['temperature_c']:.1f}°C**", unsafe_allow_html=True)
             for r in recs:
                 st.markdown(
                     f"""
@@ -173,7 +173,7 @@ def render_risk_history_page(bundle: Dict[str, Any], theme: str) -> None:
     with k3:
         render_kpi_card("High-Risk Windows", f"{int((hist['risk_level']=='HIGH').sum())}", f"Surges: {int(hist['is_surge'].sum())}")
     with k4:
-        render_kpi_card("Mean Uncertainty (σ)", f"{hist['mc_std'].mean():.4f}", "MC Dropout dispersion")
+        render_kpi_card("Mean MC Dispersion (σ)", f"{hist['mc_std'].mean():.4f}", "Raw MC Dropout std (uncalibrated)")
 
     # Risk trajectory vs actual crashes
     fig = go.Figure()

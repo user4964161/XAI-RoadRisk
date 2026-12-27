@@ -120,12 +120,13 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
         .reset_index()
     )
 
-    # Aggregate weather to 3-hour buckets
+    # Aggregate weather to 3-hour buckets, recording latest observation timestamp inside each bucket
     weather = weather.copy()
-    weather["time_bucket"] = weather["timestamp"].dt.floor(f"{bucket_h}h")
+    weather["obs_bucket"] = weather["timestamp"].dt.floor(f"{bucket_h}h")
     weather_agg = (
-        weather.groupby("time_bucket")
+        weather.groupby("obs_bucket")
         .agg(
+            weather_obs_max_ts=("timestamp", "max"),
             temperature_c=("temperature_c", "mean"),
             rain_mm=("rain_mm", "sum"),
             precipitation_mm=("precipitation_mm", "sum"),
@@ -138,6 +139,10 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
         )
         .reset_index()
     )
+    # F-01 FIX: Lag observed weather forward by one full 3-hour bucket so target bucket `t`
+    # ONLY sees weather strictly observed BEFORE `t` (weather_obs_max_ts < time_bucket).
+    weather_agg["time_bucket"] = weather_agg["obs_bucket"] + pd.Timedelta(hours=bucket_h)
+    weather_agg = weather_agg.drop(columns=["obs_bucket"])
 
     # Create full dense panel
     idx = pd.MultiIndex.from_product([active_cells, all_times], names=["cell_id", "time_bucket"])
@@ -213,10 +218,13 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     panel = panel.merge(train_cell_hour_rate, on=["cell_id", "hour"], how="left")
     panel["hist_cell_hour_rate"] = panel["hist_cell_hour_rate"].fillna(panel["hist_cell_crash_rate"])
 
-    # Merge weather (temporary environmental conditions)
+    # Merge strictly lagged weather (observed in [t-3h, t); zero same-window leakage!)
     panel = panel.merge(weather_agg, on="time_bucket", how="left")
-    for wcol in ["temperature_c", "rain_mm", "precipitation_mm", "snowfall_cm", "visibility_m", "wind_speed_kmh", "humidity_pct", "cloud_cover_pct", "weather_code"]:
-        panel[wcol] = panel[wcol].ffill().bfill().fillna(0.0)
+    weather_cols = ["temperature_c", "rain_mm", "precipitation_mm", "snowfall_cm", "visibility_m", "wind_speed_kmh", "humidity_pct", "cloud_cover_pct", "weather_code"]
+    # Use forward-fill ONLY (never backward-fill future weather into past rows!)
+    panel["weather_obs_max_ts"] = panel["weather_obs_max_ts"].ffill()
+    for wcol in weather_cols:
+        panel[wcol] = panel[wcol].ffill()
     # Cap rare convective NWP model spikes so scaling & neural gradients stay well-calibrated
     panel["rain_mm"] = panel["rain_mm"].clip(lower=0.0, upper=35.0)
     panel["precipitation_mm"] = panel["precipitation_mm"].clip(lower=0.0, upper=35.0)
@@ -283,9 +291,24 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     panel["neighbor_lag_crash_1"] = panel["neighbor_lag_crash_1"].fillna(0.0)
     panel["neighbor_rolling_4"] = panel["neighbor_rolling_4"].fillna(0.0)
 
-    # Drop warm-up period (first seq_len time buckets) so every row has valid lag history
+    # Drop warm-up period (first seq_len time buckets) so every row has valid lag history AND valid lagged weather
     warmup_cutoff = all_times[int(cfg["sequence"]["seq_len"])]
     panel = panel[panel["time_bucket"] >= warmup_cutoff].sort_values(["time_bucket", "cell_id"]).reset_index(drop=True)
+
+    # F-01 strict causal weather verification: every prediction row must use weather observed strictly BEFORE `time_bucket`
+    if panel["weather_obs_max_ts"].isna().any():
+        raise RuntimeError("F-01 check FAILED: missing lagged weather observation timestamp after warmup drop.")
+    if not bool((panel["weather_obs_max_ts"] < panel["time_bucket"]).all()):
+        bad_cnt = int((panel["weather_obs_max_ts"] >= panel["time_bucket"]).sum())
+        raise RuntimeError(f"F-01 check FAILED: {bad_cnt} rows have weather_obs_max_ts >= time_bucket.")
+    LOGGER.info("F-01 weather causality PASSED: 100%% of rows have weather_obs_max_ts < time_bucket.")
+
+    # Save training-only (cell_id, hour) historical prior lookup table for F-02 What-If consistency
+    cell_hour_priors = (
+        train_cell_hour_rate.reset_index()
+        .rename(columns={"hist_cell_hour_rate": "hist_cell_hour_rate"})
+    )
+    cell_hour_priors.to_parquet(proc_dir / "cell_hour_priors.parquet", index=False)
 
     # Assign explicit split label
     panel["split"] = np.where(
@@ -348,7 +371,10 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
         "grid_bbox": bbox,
         "grid_lat_step": lat_step,
         "grid_lon_step": lon_step,
+        "weather_lag_buckets": 1,
+        "weather_strictly_past": True,
         "leakage_audit_passed": True,
+        "seq_len_note": f"Sequence models skip the first {int(cfg['sequence']['seq_len']) - 1} timestamps per cell inside the train split.",
     }
     with open(proc_dir / "dataset_summary.json", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=2)

@@ -68,7 +68,8 @@ def build_risk_folium_map(
         color = RISK_COLORS.get(level, "#38BDF8")
         score = float(row.get("dl_risk_score", 0.0))
         is_surge = bool(row.get("is_surge", False))
-        conf = str(row.get("confidence_level", "MEDIUM"))
+        coverage = str(row.get("data_coverage", "ADEQUATE"))
+        mc_std = float(row.get("mc_std", 0.0))
         lat, lon = float(row["lat_center"]), float(row["lon_center"])
         bounds = [
             [lat - lat_step / 2.0, lon - lon_step / 2.0],
@@ -83,7 +84,8 @@ def build_risk_folium_map(
             f"Sector ID: <code>{cid}</code><br>"
             f"Risk Level: <b style='color:{color}'>{level}</b> ({score:.1%})<br>"
             f"Delta vs Prev 3h: <b>{float(row.get('risk_delta', 0)):+.1%}</b><br>"
-            f"Confidence: <b>{conf}</b> (MC σ={float(row.get('mc_std', 0)):.3f})<br>"
+            f"History Coverage: <b>{coverage}</b><br>"
+            f"MC Dispersion (σ, uncalibrated): <b>{mc_std:.4f}</b><br>"
             f"Surge Alert: <b>{'YES' if is_surge else 'No'}</b><br>"
             f"Historical Crashes: {int(row.get('total_crashes', 0))}<br>"
             f"Intersections: {int(row.get('intersection_count', 0))}"

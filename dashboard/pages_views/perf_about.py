@@ -89,6 +89,24 @@ def render_model_performance_page(bundle: Dict[str, Any], theme: str) -> None:
             st.plotly_chart(_transparent_layout(fig_abl, theme, height=340), width="stretch")
             st.dataframe(abl, hide_index=True, width="stretch")
 
+    unc = bundle.get("uncertainty_eval")
+    if unc and "metrics" in unc:
+        st.markdown('<div class="section-title">Uncertainty Evaluation (MC Dropout vs. Aleatoric Baseline)</div>', unsafe_allow_html=True)
+        rows = []
+        for k, v in unc["metrics"].items():
+            rows.append({
+                "Signal": k,
+                "Spearman |err|": v["spearman_abs_err"],
+                "Spearman sq_err": v["spearman_sq_err"],
+                "AUROC (high sq_err)": v["auroc_high_sq_err"],
+                "AUROC (miscls)": v["auroc_misclassification"],
+                "AURC (Brier)": v["aurc_brier"],
+                "Brier @ 20% cov": v["risk_coverage"]["brier_at_20pct"],
+                "Brier @ 100% cov": v["risk_coverage"]["brier_at_100pct"],
+            })
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.caption(f"**Interpretation:** {unc.get('interpretation_note', '')}")
+
 
 def render_about_page(bundle: Dict[str, Any], theme: str) -> None:
     render_page_header(

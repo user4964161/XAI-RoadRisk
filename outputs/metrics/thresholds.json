@@ -1,8 +1,9 @@
 {
-  "risk_low_threshold": 0.098,
-  "risk_high_threshold": 0.2095,
+  "risk_low_threshold": 0.107,
+  "risk_high_threshold": 0.2132,
   "surge_delta_threshold": 0.08,
   "surge_ratio_threshold": 1.75,
-  "mc_std_high_conf_max": 0.03022,
-  "mc_std_med_conf_max": 0.04149
+  "mc_std_lower_max": 0.02847,
+  "mc_std_moderate_max": 0.0419,
+  "epistemic_reliable_for_confidence_labels": false
 }

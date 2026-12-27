@@ -228,6 +228,8 @@ def load_dashboard_bundle() -> Dict[str, Any]:
         out["thresholds"] = json.loads((metrics / "thresholds.json").read_text(encoding="utf-8"))
     if (metrics / "xai_validation.json").exists():
         out["xai_validation"] = json.loads((metrics / "xai_validation.json").read_text(encoding="utf-8"))
+    if (metrics / "uncertainty_evaluation.json").exists():
+        out["uncertainty_eval"] = json.loads((metrics / "uncertainty_evaluation.json").read_text(encoding="utf-8"))
     if (shap_d / "shap_global_importance.csv").exists():
         out["shap_global"] = pd.read_csv(shap_d / "shap_global_importance.csv")
     if (shap_d / "ig_global_importance.csv").exists():

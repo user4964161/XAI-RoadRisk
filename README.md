@@ -82,38 +82,43 @@ streamlit run dashboard/app.py
 
 ---
 
-## Verified Experimental Results (Real Data, Chronological Test Set)
+## Verified Experimental Results (Post-P0 Real Data, Strictly Lagged Weather)
 
-Dataset: **67,547 real Chicago crashes** (`2024-01-01` – `2025-12-31`), **17,544 hourly Open-Meteo weather rows** (incl. real visibility), **7,021 OSM nodes / 17,948 edges**.  
-Panel: **531,440 rows** across **91 active arterial cells** at 3-hour resolution (`train`: 371,098 | `val`: 79,807 | `test`: 79,898, test positive rate `10.45%`).
+Dataset: **67,547 real Chicago crashes** (`2024-01-01` – `2025-12-31`), **17,544 hourly Open-Meteo weather rows** (incl. real visibility, **lagged by 1 full 3-hour bucket** so `weather_obs_max_ts < time_bucket` for 100% of rows), **7,021 OSM nodes / 17,948 edges**.  
+Panel: **531,440 rows** across **91 active arterial cells** at 3-hour resolution (`train`: `371,735` panel / `371,098` seq | `val`: `79,807` | `test`: `79,898`, test positive rate `10.45%`).
 
 ### Model Comparison (Zero Test-Set Tuning; Validation-Only Thresholds)
 
-| Model | PR-AUC | ROC-AUC | F1 | Precision | Recall | False Alarm Rate | Brier Score |
+| Model | PR-AUC | ROC-AUC | F1 | Precision | Recall | False Alarm Rate | Brier Score (raw) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **CNN-LSTM-Attention** | **0.2683** | 0.7371 | 0.3082 | **0.2551** | 0.3891 | **0.1326** | 0.2051 |
-| **XGBoost** | 0.2679 | **0.7374** | **0.3094** | 0.2453 | 0.4191 | 0.1505 | 0.2039 |
-| **Random Forest** | 0.2663 | 0.7363 | 0.3072 | 0.2366 | 0.4379 | 0.1649 | 0.1902 |
-| **Logistic Regression** | 0.2583 | 0.7255 | 0.2976 | 0.2261 | 0.4351 | 0.1738 | 0.2075 |
+| **XGBoost** | **0.2683** | **0.7381** | 0.3090 | **0.2484** | 0.4089 | **0.1444** | 0.2029 |
+| **Random Forest** | 0.2655 | 0.7358 | **0.3095** | 0.2345 | 0.4547 | 0.1733 | 0.1900 |
+| **CNN-LSTM-Attention** | 0.2642 | 0.7348 | 0.3080 | 0.2378 | 0.4369 | 0.1635 | 0.2066 |
+| **Logistic Regression** | 0.2582 | 0.7251 | 0.2984 | 0.2230 | 0.4510 | 0.1835 | 0.2076 |
 | **Historical Frequency** | 0.2527 | 0.7239 | 0.3022 | 0.2178 | **0.4934** | 0.2068 | **0.0866** |
 
-### Ablation Study (CNN-LSTM-Attention)
+> *Note:* After removing same-window weather leakage (**F-01**), **XGBoost** leads PR-AUC and ROC-AUC while **Random Forest** leads F1. Platt calibration on validation brings CNN-LSTM-Attention Brier from `0.2066` down to **`0.08605`**. Calibrated comparison across all models is planned in P1 (**F-08**).
+
+### Ablation Study (CNN-LSTM-Attention, Single Seed = 42)
 
 | Variant | PR-AUC | ROC-AUC | F1 | False Alarm Rate |
 | :--- | :---: | :---: | :---: | :---: |
-| **Full CNN-LSTM-Attention** | **0.2683** | 0.7371 | 0.3082 | **0.1326** |
-| w/o Spatial 2D CNN | 0.2653 | 0.7361 | 0.3081 | 0.1414 |
-| w/o Temporal Attention | 0.2672 | 0.7373 | 0.3072 | 0.1420 |
-| w/o Weather Features | 0.2678 | 0.7383 | 0.3137 | 0.1495 |
-| w/o OSM Road Topology | 0.2657 | 0.7342 | 0.3084 | 0.1515 |
+| Full CNN-LSTM-Attention | 0.2642 | 0.7348 | 0.3080 | 0.1635 |
+| w/o Spatial 2D CNN | 0.2665 | 0.7365 | 0.3068 | 0.1428 |
+| w/o Temporal Attention | **0.2685** | 0.7368 | 0.3100 | 0.1577 |
+| w/o Weather Features | 0.2678 | **0.7383** | **0.3149** | 0.1543 |
+| w/o OSM Road Topology | 0.2645 | 0.7341 | 0.3080 | **0.1408** |
 
-### Explainability Validation
+> *Note:* Single-seed PR-AUC differences (`0.0003–0.0043`) overlap typical neural training variance; multi-seed channel-drop ablations are tracked as P1 (**F-09**).
 
-- **Global Attribution Split**: `51.8%` Permanent (road topology & historical priors) vs `48.2%` Temporary (weather, time & recent spillover).
-- **SHAP Faithfulness Ratio**: `6.95×` (top-5 deletion shift `0.1632` vs random `0.0235`).
-- **Integrated Gradients Faithfulness Ratio**: `3.02×` (top-5 deletion shift `0.1554` vs random `0.0515`).
-- **SHAP Stability (Spearman under noise σ=0.05)**: `0.8044 ± 0.1041`.
-- **SHAP ↔ IG Global Rank Agreement**: `0.4176`.
+### Explainability & Uncertainty Validation
+
+- **Global Attribution Split (XGBoost SHAP, non-causal):** `52.8%` Permanent / `47.2%` Temporary (per-feature normalization tracked in P1 **F-05**).
+- **SHAP Faithfulness Ratio:** `7.05×` (top-5 deletion shift `0.1592` vs random `0.0226`).
+- **Integrated Gradients Faithfulness Ratio:** `4.10×` (top-5 deletion shift `0.1481` vs random `0.0362`).
+- **SHAP Stability (Spearman under noise σ=0.05):** `0.7996 ± 0.1258`.
+- **SHAP ↔ IG Global Rank Agreement:** `0.3323`.
+- **MC Dropout Uncertainty (F-03):** Epistemic MC Dropout signals (`mc_std_prob`, `mc_std_logit`, `mc_mutual_info`) correlated **negatively** with calibrated squared error (`ρ = -0.2219` to `-0.5992`, `AURC = 0.09098–0.10194`) compared to the simple aleatoric baseline `p*(1-p)` (`ρ = +0.9115`, `AURC = 0.04180`). Accordingly, misleading `HIGH/MEDIUM/LOW Prediction Confidence` labels were removed from the UI in favor of transparent raw MC dispersion and training-history coverage (`ADEQUATE`/`LIMITED`).
 
 ---
 
