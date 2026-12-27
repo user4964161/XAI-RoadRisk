@@ -76,9 +76,17 @@ def render_xai_dashboard_page(bundle: Dict[str, Any], theme: str) -> None:
         fig_bar.update_layout(xaxis_title="Mean |SHAP Value| (XGBoost)", yaxis_title="")
         st.plotly_chart(_transparent_layout(fig_bar, theme, height=450), width="stretch")
 
-    # Integrated Gradients global & temporal heatmap
+    # Integrated Gradients global & temporal heatmap + 3x3 Spatial CNN branch (R3-09)
     if ig_global is not None and ig_temp is not None:
-        st.markdown('<div class="section-title">CNN-LSTM-Attention Direct Attribution — Integrated Gradients</div>', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">CNN-LSTM-Attention Joint Integrated Gradients (zero_hazard baseline — Associational)</div>', unsafe_allow_html=True)
+        if xai_val.get("ig_is_joint"):
+            st.caption(
+                f"**Source:** `{xai_val.get('ig_model')}` • "
+                f"Sequence branch: **`{xai_val.get('ig_joint_seq_branch_share_pct', 0):.2f}%`** • "
+                f"3×3 Spatial CNN branch: **`{xai_val.get('ig_joint_spatial_branch_share_pct', 0):.2f}%`** • "
+                f"Mean |Δ| convergence: **`{xai_val.get('ig_mean_abs_convergence_delta', 0):.5f}`** "
+                f"(associational sensitivity, not causal effects)."
+            )
         g1, g2 = st.columns([1, 1.3])
         with g1:
             top_ig = ig_global.head(12).iloc[::-1]
@@ -88,7 +96,7 @@ def render_xai_dashboard_page(bundle: Dict[str, Any], theme: str) -> None:
                 y="label",
                 color="group",
                 orientation="h",
-                title="CNN-LSTM Integrated Gradients — Top 12 Features",
+                title="Joint IG — Top 12 Sequence Features (zero_hazard)",
                 color_discrete_map=group_color_map,
             )
             fig_ig.update_layout(xaxis_title="Mean |IG Attribution|", yaxis_title="")
@@ -113,6 +121,25 @@ def render_xai_dashboard_page(bundle: Dict[str, Any], theme: str) -> None:
             )
             fig_hm.update_layout(title="Temporal Saliency Map (Mean |IG| over 24h Window)", xaxis_title="Lookback Interval", yaxis_title="")
             st.plotly_chart(_transparent_layout(fig_hm, theme, height=370), width="stretch")
+
+        ig_sp_df: pd.DataFrame | None = bundle.get("ig_spatial_channels")
+        if ig_sp_df is not None and not ig_sp_df.empty:
+            fig_sp = px.bar(
+                ig_sp_df,
+                x="label",
+                y="mean_abs_ig",
+                title="Joint IG — 3×3 Spatial Neighbor CNN Branch Channels (Mean |IG|, Non-Causal)",
+                text_auto=".4f",
+                color_discrete_sequence=["#14B8A6"],
+            )
+            fig_sp.update_layout(xaxis_title="3×3 Spatial Patch Channel", yaxis_title="Mean |IG Attribution|")
+            st.plotly_chart(_transparent_layout(fig_sp, theme, height=260), width="stretch")
+            st.caption(
+                "*Aggregation note:* Branch shares compare `sum(|sum_T(seq_attr)|)` (temporal attribution summed across "
+                "timesteps before absolute value) vs. `sum(|spatial_attr|)` (voxelwise absolute values). "
+                "`ig_spatial_channels.csv` reports mean absolute net channel sums (`mean(|sum_{3×3}|)`), whereas "
+                "`ig_spatial_mean_abs.npy` stores mean voxelwise absolute attribution (`mean(|attr|)`)."
+            )
 
 
 def render_recommendations_page(bundle: Dict[str, Any], theme: str) -> None:

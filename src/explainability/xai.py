@@ -70,6 +70,56 @@ FEATURE_LABELS: Dict[str, str] = {
 }
 
 
+SPATIAL_CHANNEL_LABELS: List[str] = [
+    "Neighbor Crashes (Prev 3h, log1p)",
+    "Neighbor Rolling Crashes (12h, log1p)",
+    "Neighbor Hist. Cell Rate (train prior)",
+]
+
+
+def build_zero_hazard_baselines(
+    feature_cols: List[str],
+    scaler: Any,
+    seq_len: int,
+    spatial_channels: int = 3,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Build physically neutral `zero_hazard` baselines for joint `(x_seq, x_spatial)` IG (R3-09).
+
+    Dry, clear, mild weather with zero recent crashes in both sequence and 3x3 spatial branches,
+    scaled using the training-only `StandardScaler`. Non-dynamic features remain at training mean (0.0).
+    """
+    neutral_raw = {
+        "rain_mm": 0.0,
+        "snowfall_cm": 0.0,
+        "visibility_m": 16000.0,
+        "temperature_c": 15.0,
+        "wind_speed_kmh": 8.0,
+        "humidity_pct": 50.0,
+        "cloud_cover_pct": 20.0,
+        "is_dark": 0.0,
+        "is_freezing": 0.0,
+        "is_wet_or_icy": 0.0,
+        "is_weekend": 0.0,
+        "is_rush_hour": 0.0,
+        "lag_crash_1": 0.0,
+        "lag_crash_2": 0.0,
+        "lag_crash_4": 0.0,
+        "lag_crash_8": 0.0,
+        "rolling_crash_4": 0.0,
+        "rolling_crash_8": 0.0,
+        "neighbor_lag_crash_1": 0.0,
+        "neighbor_rolling_4": 0.0,
+    }
+    neutral_scaled = np.zeros(len(feature_cols), dtype=np.float32)
+    for fi, fname in enumerate(feature_cols):
+        if fname in neutral_raw:
+            neutral_scaled[fi] = float((neutral_raw[fname] - scaler.mean_[fi]) / max(scaler.scale_[fi], 1e-6))
+
+    base_seq = np.tile(neutral_scaled, (1, seq_len, 1)).astype(np.float32)
+    base_sp = np.zeros((1, spatial_channels, 3, 3), dtype=np.float32)
+    return base_seq, base_sp
+
+
 def compute_integrated_gradients_single(
     model: SpatioTemporalCNNLSTMAttention,
     x_seq: np.ndarray,
@@ -77,12 +127,9 @@ def compute_integrated_gradients_single(
     steps: int = 24,
     device: str = "cpu",
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Compute Integrated Gradients attribution over the sequence `(T, F)` for a single prediction.
+    """[LEGACY] Sequence-only Integrated Gradients holding `x_spatial` fixed with train_mean baseline.
 
-    Returns:
-        (feat_attr, time_feat_attr):
-        - `feat_attr`: shape `(F,)` summed across timesteps (signed attribution in logit space).
-        - `time_feat_attr`: shape `(T, F)` signed attribution matrix.
+    Retained only for backward compatibility; production code uses `compute_joint_integrated_gradients()`.
     """
     model.eval()
     # Disable cuDNN RNN backward error in eval mode by running IG on CPU safely when needed
@@ -280,33 +327,7 @@ def run_joint_ig_baseline_audit(cfg: Dict[str, Any] | None = None, n_samples: in
     # Construct physically meaningful baseline vectors in StandardScaler space
     tr_flat = tensors.flat_X[tensors.split == "train"]
     low_p05_vec = np.quantile(tr_flat, 0.05, axis=0).astype(np.float32)
-
-    neutral_raw = {
-        "rain_mm": 0.0,
-        "snowfall_cm": 0.0,
-        "visibility_m": 16000.0,
-        "temperature_c": 15.0,
-        "wind_speed_kmh": 8.0,
-        "humidity_pct": 50.0,
-        "cloud_cover_pct": 20.0,
-        "is_dark": 0.0,
-        "is_freezing": 0.0,
-        "is_wet_or_icy": 0.0,
-        "is_weekend": 0.0,
-        "is_rush_hour": 0.0,
-        "lag_crash_1": 0.0,
-        "lag_crash_2": 0.0,
-        "lag_crash_4": 0.0,
-        "lag_crash_8": 0.0,
-        "rolling_crash_4": 0.0,
-        "rolling_crash_8": 0.0,
-        "neighbor_lag_crash_1": 0.0,
-        "neighbor_rolling_4": 0.0,
-    }
-    neutral_scaled = np.zeros(len(feature_cols), dtype=np.float32)
-    for fi, fname in enumerate(feature_cols):
-        if fname in neutral_raw:
-            neutral_scaled[fi] = float((neutral_raw[fname] - scaler.mean_[fi]) / max(scaler.scale_[fi], 1e-6))
+    zh_seq, zh_sp = build_zero_hazard_baselines(feature_cols, scaler, seq_len, spatial_channels=int(tensors.X_spatial.shape[1]))
 
     te_idx = np.where(tensors.split == "test")[0]
     pos_te = te_idx[tensors.y[te_idx] == 1]
@@ -318,7 +339,7 @@ def run_joint_ig_baseline_audit(cfg: Dict[str, Any] | None = None, n_samples: in
 
     baselines = {
         "train_mean": (np.zeros((1, seq_len, len(feature_cols)), dtype=np.float32), np.zeros((1, 3, 3, 3), dtype=np.float32)),
-        "zero_hazard": (np.tile(neutral_scaled, (1, seq_len, 1)), np.zeros((1, 3, 3, 3), dtype=np.float32)),
+        "zero_hazard": (zh_seq, zh_sp),
         "low_risk_p05": (np.tile(low_p05_vec, (1, seq_len, 1)), np.zeros((1, 3, 3, 3), dtype=np.float32)),
     }
 
@@ -470,31 +491,50 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
         global_decomp["temporary_pct"], global_decomp["temporary_mean_abs_per_feature"],
     )
 
-    # 2. Integrated Gradients on trained PyTorch CNN-LSTM-Attention
-    LOGGER.info("Computing Integrated Gradients & faithfulness/stability validation on CNN-LSTM-Attention...")
+    # 2. Production Joint Integrated Gradients on trained PyTorch CNN-LSTM-Attention (R3-09: zero_hazard baseline)
+    LOGGER.info("Computing Joint (x_seq, x_spatial) Integrated Gradients (zero_hazard baseline) on CNN-LSTM-Attention...")
     ckpt = torch.load(models_dir / "cnn_lstm_attn.pt", map_location="cpu", weights_only=False)
     dl_model = SpatioTemporalCNNLSTMAttention(**ckpt["model_kwargs"])
     dl_model.load_state_dict(ckpt["state_dict"])
     dl_model.eval()
 
     ig_steps = int(cfg["explainability"]["ig_steps"])
+    zh_base_seq, zh_base_sp = build_zero_hazard_baselines(
+        feature_cols, scaler, seq_len, spatial_channels=int(tensors.X_spatial.shape[1])
+    )
     n_ig = min(40, len(chosen_idx))
     ig_idx = chosen_idx[:n_ig]
     ig_feat_attrs = []
     ig_time_attrs = []
+    ig_spatial_attrs = []
+    ig_conv_deltas = []
+    ig_seq_shares = []
+    ig_sp_shares = []
     for idx in ig_idx:
-        fa, ta = compute_integrated_gradients_single(
+        jres = compute_joint_integrated_gradients(
             dl_model,
             tensors.X_seq[idx : idx + 1],
             tensors.X_spatial[idx : idx + 1],
+            base_seq=zh_base_seq,
+            base_spatial=zh_base_sp,
             steps=ig_steps,
-            device="cpu",
         )
+        fa = jres["seq_feat_attr"]
+        ta = jres["seq_time_feat_attr"]
+        sa = jres["spatial_attr"]
         ig_feat_attrs.append(fa)
         ig_time_attrs.append(ta)
+        ig_spatial_attrs.append(sa)
+        ig_conv_deltas.append(abs(float(jres["convergence_delta"])))
+        seq_m = float(np.abs(fa).sum())
+        sp_m = float(np.abs(sa).sum())
+        tot_m = max(seq_m + sp_m, 1e-8)
+        ig_seq_shares.append(100.0 * seq_m / tot_m)
+        ig_sp_shares.append(100.0 * sp_m / tot_m)
 
-    ig_feat_arr = np.stack(ig_feat_attrs, axis=0)      # (n_ig, F)
-    ig_time_arr = np.stack(ig_time_attrs, axis=0)      # (n_ig, T, F)
+    ig_feat_arr = np.stack(ig_feat_attrs, axis=0)         # (n_ig, F)
+    ig_time_arr = np.stack(ig_time_attrs, axis=0)         # (n_ig, T, F)
+    ig_spatial_arr = np.stack(ig_spatial_attrs, axis=0)   # (n_ig, C_sp, 3, 3)
     ig_global_df = pd.DataFrame(
         {
             "feature": feature_cols,
@@ -505,6 +545,28 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
         }
     ).sort_values("mean_abs_ig", ascending=False).reset_index(drop=True)
     ig_global_df.to_csv(shap_dir / "ig_global_importance.csv", index=False)
+
+    # Save 3x3 spatial neighbor CNN branch attribution summaries.
+    # Documentation note:
+    # - `ig_spatial_channels.csv` uses mean absolute net channel sums: mean(|sum_{3x3}(attr)|).
+    # - `ig_spatial_mean_abs.npy` uses mean voxelwise absolute attribution: mean(|attr|).
+    # - Branch share percentages compare sum(|sum_T(seq_attr)|) against sum(|spatial_attr|)
+    #   (temporal attribution summed across timesteps before abs; spatial uses voxelwise abs).
+    ig_sp_mean_abs = np.abs(ig_spatial_arr).mean(axis=0)        # (C_sp, 3, 3)
+    ig_sp_chan_abs = np.abs(ig_spatial_arr.sum(axis=(2, 3))).mean(axis=0)   # (C_sp,)
+    ig_sp_chan_signed = ig_spatial_arr.sum(axis=(2, 3)).mean(axis=0)        # (C_sp,)
+    sp_tot_abs = max(float(ig_sp_chan_abs.sum()), 1e-8)
+    ig_spatial_df = pd.DataFrame(
+        {
+            "channel": [f"spatial_ch_{ci}" for ci in range(len(ig_sp_chan_abs))],
+            "label": [SPATIAL_CHANNEL_LABELS[ci] if ci < len(SPATIAL_CHANNEL_LABELS) else f"Spatial Channel {ci}" for ci in range(len(ig_sp_chan_abs))],
+            "mean_abs_ig": ig_sp_chan_abs,
+            "mean_signed_ig": ig_sp_chan_signed,
+            "share_within_spatial_pct": np.round(100.0 * ig_sp_chan_abs / sp_tot_abs, 2),
+        }
+    )
+    ig_spatial_df.to_csv(shap_dir / "ig_spatial_channels.csv", index=False)
+    np.save(shap_dir / "ig_spatial_mean_abs.npy", ig_sp_mean_abs)
 
     ig_global_decomp = decompose_risk_groups(
         np.abs(ig_feat_arr).mean(axis=0), feature_cols, perm_features, prior_features, temp_features, is_signed=False
@@ -557,17 +619,23 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
             dl_topk_drops.append(abs(p0 - p_top))
             dl_rand_drops.append(abs(p0 - p_rnd))
 
-    # F-04: Stability Test for Integrated Gradients directly on CNN-LSTM-Attention
+    # F-04 / R3-09: Stability Test for Joint Integrated Gradients directly on CNN-LSTM-Attention
     ig_stab_n = min(15, len(ig_idx))
     noise_std = float(cfg["explainability"]["stability_noise_std"])
     ig_corrs = []
     for i in range(ig_stab_n):
         idx = ig_idx[i]
         noisy_seq = tensors.X_seq[idx : idx + 1] + rng.normal(0.0, noise_std, size=tensors.X_seq[idx : idx + 1].shape).astype(np.float32)
-        fa_n, _ = compute_integrated_gradients_single(
-            dl_model, noisy_seq, tensors.X_spatial[idx : idx + 1], steps=ig_steps, device="cpu"
+        noisy_sp = tensors.X_spatial[idx : idx + 1] + rng.normal(0.0, noise_std, size=tensors.X_spatial[idx : idx + 1].shape).astype(np.float32)
+        jres_n = compute_joint_integrated_gradients(
+            dl_model,
+            noisy_seq,
+            noisy_sp,
+            base_seq=zh_base_seq,
+            base_spatial=zh_base_sp,
+            steps=ig_steps,
         )
-        c, _ = spearmanr(ig_feat_arr[i], fa_n)
+        c, _ = spearmanr(ig_feat_arr[i], jres_n["seq_feat_attr"])
         if np.isfinite(c):
             ig_corrs.append(float(c))
 
@@ -589,7 +657,18 @@ def run_explainability_pipeline(cfg: Dict[str, Any] | None = None) -> Dict[str, 
 
     validation_metrics = {
         "shap_model": "XGBoost (Surrogate Tabular TreeExplainer — NOT CNN-LSTM)",
-        "ig_model": "CNN-LSTM-Attention (Direct Captum Integrated Gradients)",
+        "ig_model": "CNN-LSTM-Attention (Direct Captum Joint Integrated Gradients, zero_hazard baseline)",
+        "ig_baseline": "zero_hazard",
+        "ig_is_joint": True,
+        "ig_is_causal": False,
+        "ig_mean_abs_convergence_delta": round(float(np.mean(ig_conv_deltas)), 5),
+        "ig_max_abs_convergence_delta": round(float(np.max(ig_conv_deltas)), 5),
+        "ig_joint_seq_branch_share_pct": round(float(np.mean(ig_seq_shares)), 2),
+        "ig_joint_spatial_branch_share_pct": round(float(np.mean(ig_sp_shares)), 2),
+        "ig_spatial_channel_mean_abs": {
+            SPATIAL_CHANNEL_LABELS[ci]: round(float(ig_sp_chan_abs[ci]), 5)
+            for ci in range(len(ig_sp_chan_abs))
+        },
         "shap_faithfulness_topk_prob_shift": round(float(np.mean(topk_drops)), 4),
         "shap_faithfulness_random_prob_shift": round(float(np.mean(rand_drops)), 4),
         "shap_faithfulness_ratio": round(float(np.mean(topk_drops) / max(np.mean(rand_drops), 1e-6)), 2),

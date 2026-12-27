@@ -236,6 +236,10 @@ def load_dashboard_bundle() -> Dict[str, Any]:
         out["ig_global"] = pd.read_csv(shap_d / "ig_global_importance.csv")
     if (shap_d / "ig_temporal_mean_abs.npy").exists():
         out["ig_temporal"] = np.load(shap_d / "ig_temporal_mean_abs.npy")
+    if (shap_d / "ig_spatial_channels.csv").exists():
+        out["ig_spatial_channels"] = pd.read_csv(shap_d / "ig_spatial_channels.csv")
+    if (shap_d / "ig_spatial_mean_abs.npy").exists():
+        out["ig_spatial_mean_abs"] = np.load(shap_d / "ig_spatial_mean_abs.npy")
     if (shap_d / "shap_sample_bundle.npz").exists():
         out["shap_bundle_path"] = str(shap_d / "shap_sample_bundle.npz")
     return out

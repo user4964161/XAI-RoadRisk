@@ -105,12 +105,24 @@ def render_road_analysis_page(bundle: Dict[str, Any], theme: str) -> None:
             plot_contribution_bar(
                 exp["ig_table"],
                 "ig_value",
-                title="CNN-LSTM-Attention Direct Attribution (Integrated Gradients)",
+                title="CNN-LSTM Joint IG — Sequence Branch (zero_hazard baseline)",
                 top_n=12,
                 theme=theme,
             ),
             width="stretch",
         )
+        if "ig_branch_shares" in exp:
+            bs = exp["ig_branch_shares"]
+            st.caption(
+                f"**Joint IG branches (associational, not causal):** "
+                f"Sequence: **`{bs['seq_branch_pct']:.1f}%`** • "
+                f"3×3 Spatial CNN: **`{bs['spatial_branch_pct']:.1f}%`** • "
+                f"Baseline: `{bs['baseline']}` • Convergence Δ: `{bs['convergence_delta']:+.5f}`"
+            )
+        if "ig_spatial_table" in exp:
+            sp_tbl = exp["ig_spatial_table"][["label", "ig_value"]].copy()
+            sp_tbl.columns = ["3×3 Spatial Neighbor Channel", "Joint IG Contribution"]
+            st.dataframe(sp_tbl, hide_index=True, width="stretch")
 
     # Attention weights + triggered safety recommendations
     a_col, rec_col = st.columns([1.05, 1])

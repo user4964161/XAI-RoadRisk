@@ -14,7 +14,9 @@ import torch
 
 from src.explainability.xai import (
     FEATURE_LABELS,
-    compute_integrated_gradients_single,
+    SPATIAL_CHANNEL_LABELS,
+    build_zero_hazard_baselines,
+    compute_joint_integrated_gradients,
     decompose_risk_groups,
 )
 from src.features.sequences import build_single_sample_tensors
@@ -113,6 +115,14 @@ class RiskAssessmentEngine:
         self.dl_model.load_state_dict(ckpt["state_dict"])
         self.dl_model.eval()
         self.dl_model.to("cpu")  # Fast & deterministic for single-sample live UI / IG
+
+        # R3-09: Precompute verified physically neutral `zero_hazard` baselines for joint IG
+        self._zh_base_seq, self._zh_base_sp = build_zero_hazard_baselines(
+            self.feature_cols,
+            self.scaler,
+            self.seq_len,
+            spatial_channels=int(ckpt["model_kwargs"].get("spatial_channels", 3)),
+        )
 
         with open(metrics_dir / "thresholds.json", "r", encoding="utf-8") as fh:
             self.thresholds = json.load(fh)
@@ -266,9 +276,20 @@ class RiskAssessmentEngine:
         }
 
         if compute_ig:
-            ig_feat, ig_time = compute_integrated_gradients_single(
-                self.dl_model, pred["x_seq"], pred["x_sp"], steps=ig_steps, device="cpu"
+            # R3-09: Production Joint Integrated Gradients over BOTH (x_seq, x_spatial) with zero_hazard baseline
+            jres = compute_joint_integrated_gradients(
+                self.dl_model,
+                pred["x_seq"],
+                pred["x_sp"],
+                base_seq=self._zh_base_seq,
+                base_spatial=self._zh_base_sp,
+                steps=ig_steps,
             )
+            ig_feat = jres["seq_feat_attr"]
+            ig_time = jres["seq_time_feat_attr"]
+            ig_sp = jres["spatial_attr"]
+            ig_sp_chan = jres["spatial_channel_attr"]
+
             ig_df = pd.DataFrame(
                 {
                     "feature": self.feature_cols,
@@ -278,8 +299,31 @@ class RiskAssessmentEngine:
                     "abs_ig": np.abs(ig_feat),
                 }
             ).sort_values("abs_ig", ascending=False).reset_index(drop=True)
+
+            ig_sp_df = pd.DataFrame(
+                {
+                    "channel": [f"spatial_ch_{ci}" for ci in range(len(ig_sp_chan))],
+                    "label": [SPATIAL_CHANNEL_LABELS[ci] if ci < len(SPATIAL_CHANNEL_LABELS) else f"Spatial Channel {ci}" for ci in range(len(ig_sp_chan))],
+                    "ig_value": ig_sp_chan,
+                    "abs_ig": np.abs(ig_sp_chan),
+                }
+            )
+            seq_mass = float(np.abs(ig_feat).sum())
+            sp_mass = float(np.abs(ig_sp).sum())
+            tot_mass = max(seq_mass + sp_mass, 1e-8)
+
             result["ig_table"] = ig_df
             result["ig_time_matrix"] = ig_time
+            result["ig_spatial_attr"] = ig_sp
+            result["ig_spatial_table"] = ig_sp_df
+            result["ig_model_label"] = "CNN-LSTM-Attention Joint Integrated Gradients (zero_hazard baseline — associational, not causal)"
+            result["ig_branch_shares"] = {
+                "seq_branch_pct": round(100.0 * seq_mass / tot_mass, 2),
+                "spatial_branch_pct": round(100.0 * sp_mass / tot_mass, 2),
+                "convergence_delta": round(float(jres["convergence_delta"]), 5),
+                "baseline": "zero_hazard",
+                "is_causal": False,
+            }
             result["decomposition_ig"] = decompose_risk_groups(ig_feat, self.feature_cols, self.perm_features, self.prior_features, self.temp_features, is_signed=True)
 
         return result
