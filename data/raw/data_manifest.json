@@ -1,0 +1,24 @@
+{
+  "downloaded_at_utc": "2026-12-26T23:22:18.902575+00:00",
+  "study_area": "Chicago Downtown & Arterial Corridor (USA)",
+  "sources": {
+    "crashes": {
+      "provider": "City of Chicago Open Data Portal (Socrata 85ca-t3if)",
+      "rows": 67547,
+      "date_min": "2024-01-01 00:00:00",
+      "date_max": "2025-12-31 23:52:00"
+    },
+    "weather": {
+      "provider": "Open-Meteo Historical Forecast API",
+      "rows": 17544,
+      "date_min": "2024-01-01 00:00:00",
+      "date_max": "2025-12-31 23:00:00",
+      "has_real_visibility": true
+    },
+    "road_network": {
+      "provider": "OpenStreetMap via OSMnx",
+      "grid_cells": 92
+    }
+  },
+  "data_integrity_note": "Zero synthetic or fabricated accident records were generated."
+}
