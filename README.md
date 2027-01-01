@@ -96,7 +96,7 @@ Panel (**F-06 train-only cell selection**, cell `3_9` excluded): **525,600 rows*
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **XGBoost** | **0.2687** | **0.7342** | **0.3092** | **0.2498** | 0.4056 | **0.1439** | `0.20350 →` **`0.08672`** | `0.31421 → 0.00427` |
 | **Random Forest** | 0.2652 | 0.7328 | 0.3087 | 0.2299 | 0.4699 | 0.1860 | `0.19032 → 0.08699` | `0.29758 → 0.00827` |
-| **CNN-LSTM-Attention** | 0.2642 | 0.7328 | **0.3092** | 0.2378 | 0.4369 | 0.1504 | `0.21651 → 0.08685` | `0.33712 →` **`0.00390`** |
+| **CNN-LSTM-Attention** | 0.2642 | 0.7328 | **0.3092** | 0.2462 | 0.4156 | 0.1504 | `0.21651 → 0.08685` | `0.33712 →` **`0.00390`** |
 | **Logistic Regression** | 0.2585 | 0.7220 | 0.2990 | 0.2210 | 0.4621 | 0.1925 | `0.20831 → 0.08763` | `0.32991 → 0.00780` |
 | **Historical Frequency** | 0.2527 | 0.7205 | 0.3022 | 0.2178 | **0.4935** | 0.2094 | **`0.08757`** `→ 0.08800` | `0.00482 → 0.01647` |
 
@@ -121,24 +121,56 @@ Panel (**F-06 train-only cell selection**, cell `3_9` excluded): **525,600 rows*
    - **Post-P1 (`90` train-selected cells):** `90 × 7 = 630` rows skipped (`367,650` panel train rows → `367,020` sequence train rows).
    - Validation (`78,930`) and test (`79,020`) counts are unchanged because their lookback windows cross backward into the preceding split cleanly.
 
-### Routing, Joint IG & Reproducibility Controls (P2 — F-10, F-11, F-12)
+### Expanding-Window Seasonal Evaluation — CY2025 Out-of-Time (R3-02 Design C)
 
-- **Risk-Aware Routing (`src/risk/engine.py`):** Parses explicit OSM `maxspeed` (`2,269 / 17,948` edges) with highway-class fallbacks (`15,679` edges), maps risk at edge midpoints (using a conservative upper-quartile **`p75` risk prior** — *not* measured risk — for any unmodeled endpoint: `0` missing endpoints → modeled risk; `1` missing → `0.5 × (known + p75)`; `2` missing → `p75`), avoids mutating cached graphs, and explicitly disables risk-aware routing (`safest = None`, warning shown; zero risk never silently assigned) for out-of-coverage timestamps. Graph-wide coverage gap: **`7 / 17,948` uncovered/boundary edges** (`5` fully uncovered + `2` partially uncovered on `East Solidarity Drive` / `South Linn White Drive`); **`0`** uncovered edges were traversed by the 5 tested OD routes.
-- **Joint `(x_seq, x_spatial)` Integrated Gradients (`outputs/metrics/ig_joint_audit.json`):** `zero_hazard` baseline achieved `mean |Δ| = 0.00007` convergence error (stability `ρ = 0.9908 ± 0.0066`), showing `96.79%` sequence-branch vs `3.21%` `3×3` spatial-branch model sensitivity (associational, non-causal).
-- **Reproducibility:** Exact versions pinned in [requirements-lock.txt](requirements-lock.txt) (`92` packages), RNGs + `DataLoader` generators/workers + deterministic cuDNN configured in `src/models/train.py`. Controlled 2-run GPU repeatability check (`seed=42`, `batch=512`, `2` epochs) produced exact match (`Δ loss = 0.0`, `Δ PR-AUC = 0.0`). *Limitation:* Certain CUDA atomic operations (`warn_only=True`) and evolving Open-Meteo API snapshots can still introduce drift across different hardware/dates; export `CUBLAS_WORKSPACE_CONFIG=:4096:8` before launching Python for strictest CUDA determinism.
+To address the summer-only validation split (`0%` freezing) of the single 70/15/15 split and separate early stopping, calibration, and threshold selection, `src/models/seasonal_cv.py` evaluates **4 expanding-window folds** (`F1`–`F4`) with zero-bucket purge (`3h` touch gaps, causal historical context preserved), fold-local active-cell selection (`F1=89` cells excl. `1_9`; `F2–F4=90` cells), fold-local scaling/priors, and strict 5-role separation (`Train` → `Val` early stopping → `Cal-fit` Platt → `Thr-sel` frozen F1 thresholds → untouched `Test`). All 5 models share identical sequence-aligned training rows (`skip-7`).
 
-### Explainability & Uncertainty Validation (F-03, F-04, F-05 — Associational, Non-Causal)
+**Pooled CY2025 OOT (`262,080` unique rows, `28,927` positives, `11.04%`, `2,920/2,920` timestamps):**
 
-- **XGBoost Surrogate SHAP (`TreeExplainer`, NOT CNN-LSTM):**
-  - Permanent (`8` static road/location feats): **`3.94%`** (`0.0073`/feat)
-  - Spatio-Temporal Priors (`2` hist/hour feats): **`48.85%`** (`0.3610`/feat)
-  - Temporary (`24` lagged weather/time/recent feats): **`47.22%`** (`0.0291`/feat)
-  - Faithfulness Ratio: **`4.41×`** | Noise Stability (Spearman, σ=0.05): **`0.8279 ± 0.1344`**
-- **Direct CNN-LSTM-Attention Integrated Gradients (Captum):**
-  - Permanent (`8` feats): `11.99%` (`0.1184`/feat) | Priors (`2` feats): `18.67%` (`0.7371`/feat) | Temporary (`24` feats): **`69.34%`** (`0.2282`/feat)
-  - Faithfulness Ratio: **`2.51×`** | Noise Stability (Spearman, σ=0.05): **`0.9942 ± 0.0036`**
-- **Cross-Model Rank Agreement (XGBoost SHAP ↔ CNN-LSTM IG):** **`0.5089`**.
+| Model | Pooled PR-AUC | Macro PR-AUC (Mean ± SD)* | Pooled ROC-AUC | Pooled F1 (cal) | Brier (raw → cal) | ECE (raw → cal) | Pooled Bias (cal) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **XGBoost** | **0.2807** | **0.2786 ± 0.0271** | **0.7369** | 0.3195 | `0.20492 →` **`0.08969`** | `0.31438 →` **`0.00221`** | `+0.00070` |
+| **Random Forest** | 0.2771 | 0.2751 ± 0.0270 | 0.7357 | 0.3186 | `0.18686 → 0.08986` | `0.28888 → 0.00248` | **`+0.00011`** |
+| **CNN-LSTM-Attention** | 0.2757 | 0.2757 ± 0.0282 | 0.7342 | **0.3206** | `0.20456 → 0.08989` | `0.31281 → 0.00348` | `−0.00041` |
+| **Logistic Regression** | 0.2722 | 0.2705 ± 0.0268 | 0.7278 | 0.3161 | `0.20628 → 0.09052` | `0.32418 → 0.00818` | `+0.00089` |
+| **Historical Frequency** | 0.2646 | 0.2638 ± 0.0275 | 0.7229 | 0.3142 | `0.09060 → 0.09073` | `0.00287 → 0.00224` | `−0.00043` |
+
+*\*Macro SD across 4 quarters describes seasonal difficulty spread (`Q1` `XGBoost` `0.2478` vs `Q3` `0.3046`), not a statistical confidence interval. Road-time rows are spatiotemporally autocorrelated; no independent-sample p-values are reported.*
+
+> **Key Findings:** **XGBoost** achieves the highest pooled PR-AUC (`0.2807`), ROC-AUC (`0.7369`), and calibrated Brier/ECE; **CNN-LSTM-Attention** achieves the slightly highest pooled F1 (`0.3206`). **The deep learning model is not proven superior overall.** Opposite-signed seasonal calibration bias cancels in the pooled average: **`F2` (`Q2-2025`, winter `Cal-fit` → spring `Test`) under-predicts** across all models (`bias_cal = −0.01264` to `−0.02250`), while **`F4` (`Q4-2025`, late-summer `Cal-fit` → autumn/winter `Test`) over-predicts** (`+0.00453` to `+0.01629`). Artifacts: `outputs/metrics/seasonal_cv_*.{csv,json}`.
+
+### Routing, Joint IG & Reproducibility Controls (P2 & R3-09)
+
+- **Risk-Aware Routing (`src/risk/engine.py`):** Parses explicit OSM `maxspeed` (`2,269 / 17,948` edges) with highway-class fallbacks (`15,679` edges), maps risk at edge midpoints using a conservative upper-quartile **`p75` risk prior** (*not* measured risk) for any unmodeled endpoint, avoids mutating cached graphs, and explicitly disables risk-aware routing (`safest = None`) for out-of-coverage timestamps. Graph-wide gap: **`7 / 17,948` edges** (`5` fully + `2` partially uncovered); **`0`** traversed by the 5 tested OD routes. *Routing cost is a heuristic risk-weighted travel-time surrogate, not a calibrated trip crash probability.*
+- **Production Joint `(x_seq, x_spatial)` Integrated Gradients (R3-09, `outputs/metrics/xai_validation.json`):** Both `RiskAssessmentEngine.explain_single()` and `run_explainability_pipeline()` use joint Captum IG with the `zero_hazard` baseline (`mean |Δ| = 0.00049`, `max |Δ| = 0.00313`), yielding mean branch attribution shares of **`96.76%` sequence / `3.24%` `3×3` spatial** (associational, non-causal; branch shares depend on the chosen baseline and aggregation rule).
+- **Reproducibility:** Exact versions pinned in [requirements-lock.txt](requirements-lock.txt) (`92` packages), RNGs + `DataLoader` generators/workers + deterministic cuDNN configured in `src/models/train.py`. Controlled 2-run GPU repeatability check (`seed=42`, `batch=512`, `2` epochs) matched exactly (`Δ loss = 0.0`, `Δ PR-AUC = 0.0`). *Note:* Minor non-determinism can still occur on CUDA atomic ops (`warn_only=True`) or across CPU/CUDA backends; export `CUBLAS_WORKSPACE_CONFIG=:4096:8` for strictest CUDA determinism.
+
+### Explainability, Faithfulness & Uncertainty Validation (F-03, F-04, F-05, R3-09, R3-10 — Associational, Non-Causal)
+
+- **XGBoost Surrogate SHAP (`TreeExplainer`, NOT CNN-LSTM, `outputs/metrics/xai_validation.json`):**
+  - Permanent (`8` static road/location feats): **`3.94%`** (`0.0073`/feat) | Spatio-Temporal Priors (`2` feats): **`48.85%`** (`0.3610`/feat) | Temporary (`24` feats): **`47.22%`** (`0.0291`/feat)
+  - Unsigned legacy faithfulness ratio: **`4.41×`** | Noise stability (Spearman, σ=0.05): **`0.8068 ± 0.1223`**
+- **Production CNN-LSTM-Attention Joint IG (`zero_hazard`, `n=40`, `24` steps, `outputs/metrics/xai_validation.json`):**
+  - Permanent (`8` feats): `10.06%` (`0.0591`/feat) | Priors (`2` feats): `20.69%` (`0.4861`/feat) | Temporary (`24` feats): **`69.25%`** (`0.1356`/feat)
+  - Mean branch shares: **`96.76%` sequence / `3.24%` spatial** (voxelwise spatial / net-summed temporal — aggregation-dependent) | Noise stability (Spearman, σ=0.05): **`0.9851 ± 0.0131`** *(small `n=15` subset; superseded by R3-10 below)* | Legacy unsigned faithfulness ratio: **`2.69×`** | Cross-model rank agreement (XGBoost SHAP ↔ CNN-LSTM IG): **`0.6779`**.
+- **R3-10 Seasonal Joint IG Faithfulness & Robustness (`src/explainability/ig_eval.py`, `outputs/metrics/ig_r3_10_validation.json`):**
+  - Evaluated **`400` unique CY2025 OOT samples** (`100` per quarter, `89/90` cells, `12/12` months) using 4 fold-specific CNN-LSTM checkpoints matching R3-02 bit-for-bit (`max|Δraw| = 0.0`, `ρ = 1.0`). Mutually exclusive partition covers all `34` sequence features (`G1`–`G8`) and all `27` spatial voxels (`G7` center `(1,1)` of `ch_0/ch_1`, `G8` ring, `G3` `ch_2`).
+  - **Sampling & weighting:** Exact two-stage analytical inclusion probabilities (`raw HT sum = 267,137.96` vs `N = 262,080`), summarized as **Hájek-weighted ratio estimates** (approximately unbiased with finite-sample ratio bias; **`Kish ESS = 135.56 / 400`, `33.89%`**; `weight CV = 1.3967`). Weighted positive rate recovers **`10.98%`** vs true `11.04%`. Descriptive 95% CIs use `1,000`-resample day-cluster bootstrap (`222` days; multi-day weather persistence unmodeled).
+  - **Key signed faithfulness metrics (Hájek-weighted, `48` steps, real low-risk `train` baseline):** `ρ_faith(E3 joint) =` **`+0.7735` `[+0.7415, +0.8014]`** | `Comp⁺ k=1/k=2 =` **`+0.5755` / `+0.8095`** | `Comp⁻ k=1/k=2 =` **`−0.7365` / `−0.8563`** | `E2` full spatial mask `Δz =` **`+0.0256` `[+0.0087, +0.0414]`**.
+  - **Separated AUC experiments (never combined):**
+    - *Experiment A (`signed-attribution descending ordering`: IG, Grad×Input, 5-seed Random):* On `above_baseline` (`n=282`), `del_IG = −0.1219` vs `GxI = −0.0376`, `Rnd = +0.4173`; on `below_baseline` (`n=118`), `del_IG = −1.2907` vs `GxI = −1.0313`, `Rnd = −0.4459`. *Important limitations:* For `below_baseline` samples, descending signed ordering removes positive contributors first and leaves the negative driver of `z(x) < z(b)` last; negative raw `del_AUC` reflects overshoot below `z(b)`, not an inherently superior normalized score.
+    - *Experiment B (unsigned magnitude ordering: `|IG|`, `|GxI|`, `|x−b|`, 5-seed Random):* Using direction-independent distance-to-original curves, `ins_DIST` is strictly monotonic across all strata (`|IG| = +0.2506` < `|GxI| = +0.3092` < `|x−b| = +0.4624` < `Rnd = +0.5891`); **`del_DIST` is non-monotonic** (`|IG| = +0.8449` vs `|x−b| = +0.7965`, and `|x−b|` exceeds `|IG|` on `below_baseline` `n=118`). **`|x−b|` sums heterogeneous scaled z-scores and raw spatial channels across unequal group sizes without normalization.**
+  - **Robustness & baseline sensitivity:** In-distribution continuous-weather stability `ρ = 0.9953` (`Top-5 Jacc = 0.9890`); matched adjacent-step stability (`n=88`) `ρ = 0.7293`; step convergence `|Δ|` drops `0.0088 → 0.0008 → 0.0000` (`24 → 48 → 96` steps; `ρ(48,96) = 1.0`). Local attributions depend strongly on reference baseline (**Primary vs Conditional same-season/darkness: `ρ = 0.2301`**, `Top-5 Jacc = 0.3340`); **full-sample spatial voxelwise share shifts from `1.87%` (primary) to `4.78%` (conditional)** — low spatial share does **not** prove the spatial branch is useless.
 - **MC Dropout Uncertainty (F-03):** Epistemic MC Dropout signals (`mc_std_prob`, `mc_std_logit`, `mc_mutual_info`) correlate **negatively** with calibrated squared error (`ρ = -0.2357` to `-0.4073`, `AURC = 0.09275–0.09502`) vs. the aleatoric baseline `p*(1-p)` (`ρ = +0.9092`, `AURC = 0.04279`). UI displays raw MC dispersion and training-history coverage (`ADEQUATE`/`LIMITED`) rather than misleading confidence badges.
+
+### Key Project Limitations
+
+- **Study area & spatial transfer:** Fixed monitored Chicago arterial grid (`89–90` overlapping cells); no generalization established for unseen corridors, India, or Jammu & Kashmir.
+- **Weather & crash data quality:** `17.03%` rounded `:00:00` crash timestamps, binary target truncating multi-crash buckets, `6` convective Open-Meteo rainfall spikes clipped to `35.0 mm/3h` (max raw `131.0 mm`), and `87.4%` (`15,679/17,948`) highway-class fallback road speeds.
+- **Historical OSM snapshot (`R3-05`):** Road network downloaded `2026-12-26 UTC` (`2026-12-27 IST`) and applied retroactively to `2024–2025` crashes.
+- **Seasonal distribution shift:** Winter vs summer prevalence and weather regimes shift materially across quarters (`F2` under-prediction / `F4` over-prediction).
+- **Routing cost:** Heuristic risk-weighted travel-time surrogate, **not** calibrated trip crash probability.
+- **Non-causal explanations:** All SHAP and Integrated Gradients outputs represent **associational model sensitivity**, never causal accident risk effects.
 
 ---
 
