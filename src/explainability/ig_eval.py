@@ -1320,7 +1320,7 @@ def compute_auc_experiments(
 ) -> Dict[str, Any]:
     """Compute strictly separated Experiment A (signed) and Experiment B (unsigned) AUC metrics.
 
-    Experiment A (Signed risk-increasing ordering):
+    Experiment A (signed-attribution descending ordering):
       Compares signed IG, signed Grad×Input, and 5-seed Random under identical masking budgets.
       Curves use raw baseline-relative logits:
           d_A(r) = z(x^(S_r <- b)) - z(b),   u_A(r) = z(b^(S_r <- x)) - z(b).
@@ -1691,7 +1691,7 @@ def apply_r3_10_audit_corrections(
     rep["auc_tolerance_eq"] = eq_tol
     rep["baseline_direction_counts"] = dir_counts
     rep["experiment_a_signed_auc"] = {
-        "description": "Signed risk-increasing ordering (IG, Grad×Input, 5-seed Random) under identical masking budgets (k=0..8).",
+        "description": "signed-attribution descending ordering (IG, Grad×Input, 5-seed Random) under identical masking budgets (k=0..8).",
         "equations": {
             "del_curve": "d_A(r) = z(x^(S_r <- b)) - z(b)",
             "ins_curve": "u_A(r) = z(b^(S_r <- x)) - z(b)",
