@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any, Dict
@@ -10,6 +11,8 @@ from typing import Any, Dict
 import numpy as np
 import pandas as pd
 import streamlit as st
+
+LOGGER = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -50,9 +53,57 @@ def inject_theme_css(theme: str = "Dark") -> None:
             background-color: {bg};
             color: {text};
         }}
+        header[data-testid="stHeader"] {{
+            background-color: {bg};
+            color: {text};
+            border-bottom: 1px solid {border};
+        }}
+        header[data-testid="stHeader"] button,
+        header[data-testid="stHeader"] span,
+        header[data-testid="stHeader"] svg {{
+            color: {text};
+            fill: currentColor;
+        }}
         section[data-testid="stSidebar"] {{
             background-color: {sidebar_bg};
             border-right: 1px solid {border};
+            color: {text};
+        }}
+        section[data-testid="stSidebar"] h1,
+        section[data-testid="stSidebar"] h2,
+        section[data-testid="stSidebar"] h3,
+        section[data-testid="stSidebar"] p,
+        section[data-testid="stSidebar"] label,
+        section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"],
+        section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+        section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] label {{
+            color: {text};
+        }}
+        section[data-testid="stSidebar"] [data-testid="stCaptionContainer"],
+        section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {{
+            color: {muted};
+        }}
+        [data-testid="stMain"] [data-testid="stExpander"] summary,
+        [data-testid="stMain"] [data-testid="stExpander"] summary:hover,
+        [data-testid="stMain"] [data-testid="stExpander"] details[open] > summary {{
+            background-color: {card_bg};
+            color: {text};
+        }}
+        [data-testid="stMain"] code {{
+            background-color: {card_bg};
+            color: {text};
+            border: 1px solid {border};
+        }}
+        [data-testid="stMain"] [data-testid="stWidgetLabel"] label,
+        [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stMain"] [data-testid="stExpander"] summary span,
+        [data-testid="stMain"] [role="tab"],
+        [data-testid="stMain"] [role="tab"] p {{
+            color: {text};
+        }}
+        [data-testid="stMain"] [data-testid="stCaptionContainer"],
+        [data-testid="stMain"] [data-testid="stCaptionContainer"] p {{
+            color: {muted};
         }}
         .block-container {{
             padding-top: 1.4rem;
@@ -63,27 +114,51 @@ def inject_theme_css(theme: str = "Dark") -> None:
             background: {card_bg};
             border: 1px solid {border};
             border-radius: 12px;
-            padding: 16px 18px;
+            padding: 15px 16px;
             margin-bottom: 10px;
+            min-height: 122px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
         }}
         .kpi-label {{
-            font-size: 0.78rem;
+            font-size: 0.76rem;
             font-weight: 600;
             text-transform: uppercase;
-            letter-spacing: 0.05em;
+            letter-spacing: 0.04em;
             color: {muted};
             margin-bottom: 4px;
+            line-height: 1.25;
         }}
         .kpi-value {{
-            font-size: 1.75rem;
+            font-size: clamp(0.95rem, 1.5vw, 1.6rem);
             font-weight: 700;
             color: {text};
-            line-height: 1.15;
+            line-height: 1.2;
+            white-space: nowrap;
+            overflow-wrap: normal;
         }}
         .kpi-sub {{
-            font-size: 0.80rem;
+            font-size: 0.78rem;
             color: {muted};
             margin-top: 5px;
+            line-height: 1.3;
+        }}
+        @media (max-width: 1200px) {{
+            .kpi-card {{
+                padding: 12px 12px;
+                min-height: 128px;
+            }}
+            .kpi-value {{
+                font-size: 0.98rem;
+            }}
+            .kpi-label {{
+                font-size: 0.70rem;
+            }}
+            .kpi-sub {{
+                font-size: 0.72rem;
+            }}
         }}
         .section-title {{
             font-size: 1.05rem;
@@ -199,6 +274,30 @@ def get_engine() -> RiskAssessmentEngine:
     return RiskAssessmentEngine(cfg)
 
 
+def _load_optional_json(path: Path) -> Dict[str, Any] | None:
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            LOGGER.warning("Optional JSON artifact %s ignored: expected object, got %s", path.name, type(data).__name__)
+            return None
+        return data
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        LOGGER.warning("Optional JSON artifact %s could not be loaded: %s", path.name, exc)
+        return None
+
+
+def _load_optional_csv(path: Path) -> pd.DataFrame | None:
+    if not path.exists():
+        return None
+    try:
+        return pd.read_csv(path)
+    except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError, OSError) as exc:
+        LOGGER.warning("Optional CSV artifact %s could not be loaded: %s", path.name, exc)
+        return None
+
+
 @st.cache_data(show_spinner=False)
 def load_dashboard_bundle() -> Dict[str, Any]:
     cfg = load_config()
@@ -242,4 +341,15 @@ def load_dashboard_bundle() -> Dict[str, Any]:
         out["ig_spatial_mean_abs"] = np.load(shap_d / "ig_spatial_mean_abs.npy")
     if (shap_d / "shap_sample_bundle.npz").exists():
         out["shap_bundle_path"] = str(shap_d / "shap_sample_bundle.npz")
+    # Optional R3-02 and R3-10 research evidence artifacts (gracefully omitted if missing/malformed)
+    for key, fname, loader in (
+        ("seasonal_cv_summary", "seasonal_cv_summary.csv", _load_optional_csv),
+        ("seasonal_cv_per_fold", "seasonal_cv_per_fold.csv", _load_optional_csv),
+        ("seasonal_cv_config", "seasonal_cv_config.json", _load_optional_json),
+        ("ig_r3_10_validation", "ig_r3_10_validation.json", _load_optional_json),
+        ("ig_r3_10_curves", "ig_r3_10_curves.csv", _load_optional_csv),
+    ):
+        loaded = loader(metrics / fname)
+        if loaded is not None:
+            out[key] = loaded
     return out
