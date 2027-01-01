@@ -23,13 +23,54 @@ def _plotly_template(theme: str) -> str:
 
 
 def _transparent_layout(fig: go.Figure, theme: str, height: int = 360) -> go.Figure:
+    text_color = "#E8EEF7" if theme == "Dark" else "#0F172A"
+    grid_color = "rgba(148, 163, 184, 0.22)" if theme == "Dark" else "rgba(15, 23, 42, 0.12)"
     fig.update_layout(
         template=_plotly_template(theme),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         height=height,
-        margin=dict(l=14, r=14, t=42, b=18),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        font=dict(color=text_color),
+        title=dict(font=dict(color=text_color, size=14)),
+        margin=dict(l=14, r=14, t=50, b=22),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1,
+            font=dict(color=text_color),
+            title=dict(font=dict(color=text_color)),
+        ),
+        xaxis=dict(tickfont=dict(color=text_color), title_font=dict(color=text_color), gridcolor=grid_color),
+        yaxis=dict(tickfont=dict(color=text_color), title_font=dict(color=text_color), gridcolor=grid_color),
+    )
+    return fig
+
+
+def apply_bottom_legend(
+    fig: go.Figure,
+    theme: str,
+    height: int = 400,
+    legend_y: float = -0.25,
+    bottom_margin: int = 90,
+) -> go.Figure:
+    """Apply theme-safe styling and place horizontal legend below the x-axis to avoid title/modebar collisions."""
+    text_color = "#E8EEF7" if theme == "Dark" else "#0F172A"
+    fig = _transparent_layout(fig, theme, height=height + 16)
+    fig.update_layout(
+        title=dict(font=dict(color=text_color, size=14), x=0.0, xanchor="left", y=0.92, yanchor="top", pad=dict(t=8)),
+        margin=dict(l=54, r=20, t=72, b=bottom_margin),
+        modebar=dict(bgcolor="rgba(0,0,0,0)"),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=legend_y,
+            xanchor="center",
+            x=0.5,
+            title=dict(text=""),
+            font=dict(color=text_color, size=11),
+        ),
     )
     return fig
 
