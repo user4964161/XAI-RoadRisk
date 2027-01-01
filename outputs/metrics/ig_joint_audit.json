@@ -1,0 +1,58 @@
+{
+  "n_samples": 20,
+  "steps": 32,
+  "is_causal": false,
+  "baselines": {
+    "train_mean": {
+      "mean_abs_convergence_delta": 0.03878,
+      "max_abs_convergence_delta": 0.23952,
+      "seq_branch_share_pct": 97.45,
+      "spatial_branch_share_pct": 2.55,
+      "stability_spearman_mean": 0.9958,
+      "stability_spearman_std": 0.0025,
+      "top_5_features": [
+        "hist_cell_crash_rate",
+        "hour_sin",
+        "dow_cos",
+        "dow_sin",
+        "hour_cos"
+      ]
+    },
+    "zero_hazard": {
+      "mean_abs_convergence_delta": 7e-05,
+      "max_abs_convergence_delta": 0.00078,
+      "seq_branch_share_pct": 96.79,
+      "spatial_branch_share_pct": 3.21,
+      "stability_spearman_mean": 0.9908,
+      "stability_spearman_std": 0.0066,
+      "top_5_features": [
+        "hist_cell_crash_rate",
+        "hour_sin",
+        "is_rush_hour",
+        "dow_sin",
+        "hour_cos"
+      ]
+    },
+    "low_risk_p05": {
+      "mean_abs_convergence_delta": 0.0008,
+      "max_abs_convergence_delta": 0.01,
+      "seq_branch_share_pct": 95.82,
+      "spatial_branch_share_pct": 4.18,
+      "stability_spearman_mean": 0.9903,
+      "stability_spearman_std": 0.0094,
+      "top_5_features": [
+        "hist_cell_crash_rate",
+        "hour_cos",
+        "hour_sin",
+        "road_density",
+        "is_rush_hour"
+      ]
+    }
+  },
+  "baseline_rank_agreement": {
+    "train_mean_vs_zero_hazard": 0.8484,
+    "train_mean_vs_low_risk_p05": 0.7772,
+    "zero_hazard_vs_low_risk_p05": 0.7473
+  },
+  "note": "Joint IG attributes associational model sensitivity across both sequence and 3x3 spatial branches \u2014 not causal effects."
+}

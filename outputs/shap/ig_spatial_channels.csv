@@ -1,0 +1,4 @@
+channel,label,mean_abs_ig,mean_signed_ig,share_within_spatial_pct
+spatial_ch_0,"Neighbor Crashes (Prev 3h, log1p)",0.03896489,0.03872432,38.06
+spatial_ch_1,"Neighbor Rolling Crashes (12h, log1p)",0.041223913,0.022153815,40.27
+spatial_ch_2,Neighbor Hist. Cell Rate (train prior),0.022189135,0.013992404,21.67

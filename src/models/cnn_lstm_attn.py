@@ -166,11 +166,13 @@ class SpatioTemporalCNNLSTMAttention(nn.Module):
             if isinstance(m, nn.Dropout):
                 m.train()
 
+        logits_all = []
         probs_all = []
         attn_sum = None
         for _ in range(max(1, n_samples)):
             logit, attn = self.forward(x_seq, x_spatial, return_attention=True)
             probs = torch.sigmoid(logit)
+            logits_all.append(logit.detach().cpu().numpy())
             probs_all.append(probs.detach().cpu().numpy())
             attn_np = attn.detach().cpu().numpy()
             attn_sum = attn_np if attn_sum is None else (attn_sum + attn_np)
@@ -180,11 +182,27 @@ class SpatioTemporalCNNLSTMAttention(nn.Module):
         else:
             self.eval()
 
-        stacked = np.stack(probs_all, axis=0)  # (S, B)
+        stacked_p = np.stack(probs_all, axis=0)      # (S, B)
+        stacked_l = np.stack(logits_all, axis=0)     # (S, B)
+        mean_p = stacked_p.mean(axis=0)
+
+        def _bin_entropy(p: np.ndarray) -> np.ndarray:
+            pc = np.clip(p, 1e-6, 1.0 - 1e-6)
+            return -(pc * np.log(pc) + (1.0 - pc) * np.log(1.0 - pc))
+
+        # Total predictive entropy H[E[p]] and BALD mutual information H[E[p]] - E[H[p]]
+        pred_entropy = _bin_entropy(mean_p)
+        expected_entropy = _bin_entropy(stacked_p).mean(axis=0)
+        mutual_info = np.maximum(pred_entropy - expected_entropy, 0.0)
+
         return {
-            "mean_prob": stacked.mean(axis=0).astype(np.float32),
-            "std_prob": stacked.std(axis=0).astype(np.float32),
-            "p05": np.percentile(stacked, 5, axis=0).astype(np.float32),
-            "p95": np.percentile(stacked, 95, axis=0).astype(np.float32),
+            "mean_prob": mean_p.astype(np.float32),
+            "std_prob": stacked_p.std(axis=0).astype(np.float32),
+            "mean_logit": stacked_l.mean(axis=0).astype(np.float32),
+            "std_logit": stacked_l.std(axis=0).astype(np.float32),
+            "pred_entropy": pred_entropy.astype(np.float32),
+            "mutual_info": mutual_info.astype(np.float32),
+            "p05": np.percentile(stacked_p, 5, axis=0).astype(np.float32),
+            "p95": np.percentile(stacked_p, 95, axis=0).astype(np.float32),
             "attention_weights": (attn_sum / max(1, n_samples)).astype(np.float32),
         }

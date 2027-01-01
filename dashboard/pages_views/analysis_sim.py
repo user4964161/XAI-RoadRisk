@@ -63,31 +63,66 @@ def render_road_analysis_page(bundle: Dict[str, Any], theme: str) -> None:
         )
     with k3:
         st.markdown(
-            f'<div class="kpi-card"><div class="kpi-label">Prediction Confidence</div>'
-            f'<div class="kpi-value">{badge_html(p["confidence_level"])}</div>'
-            f'<div class="kpi-sub">MC σ = {p["mc_std"]:.4f} • n={p["train_crash_count"]} train crashes</div></div>',
+            f'<div class="kpi-card"><div class="kpi-label">MC Dispersion / Coverage</div>'
+            f'<div class="kpi-value">{p["mc_std"]:.4f}</div>'
+            f'<div class="kpi-sub">History: {p["data_coverage"]} (n={p["train_crash_count"]}) • Logit σ={p["mc_logit_std"]:.3f}</div></div>',
             unsafe_allow_html=True,
         )
     with k4:
-        render_kpi_card("Permanent vs Temp", f"{decomp['permanent_pct']:.0f}% / {decomp['temporary_pct']:.0f}%", "Share of |SHAP| attribution mass")
+        render_kpi_card(
+            "Perm / Prior / Temp",
+            f"{decomp['permanent_pct']:.0f}% / {decomp.get('spatiotemporal_prior_pct', 0):.0f}% / {decomp['temporary_pct']:.0f}%",
+            "XGBoost |SHAP| share (associational)",
+        )
 
-    st.caption(f"**Uncertainty Note (distinct from accident probability):** {p['confidence_note']}")
+    st.caption(f"**Uncertainty Note (raw dispersion ≠ calibrated confidence):** {p['uncertainty_note']}")
 
-    # Permanent vs Temporary breakdown bar
-    st.plotly_chart(plot_perm_vs_temp_bar(decomp, "Permanent vs Temporary Risk Decomposition (SHAP)", theme=theme), width="stretch")
+    # 3-group associational attribution breakdown bar (F-05)
+    st.plotly_chart(
+        plot_perm_vs_temp_bar(
+            decomp,
+            "XGBoost Surrogate SHAP — Group Attribution Share (Associational, Non-Causal)",
+            theme=theme,
+        ),
+        width="stretch",
+    )
 
-    # SHAP + Integrated Gradients side by side
+    # XGBoost Surrogate SHAP + Direct CNN-LSTM Integrated Gradients side by side (F-04)
     l_col, r_col = st.columns(2)
     with l_col:
         st.plotly_chart(
-            plot_contribution_bar(exp["shap_table"], "shap_value", title="Why This Road? — Top SHAP Factors (XGBoost)", top_n=12, theme=theme),
+            plot_contribution_bar(
+                exp["shap_table"],
+                "shap_value",
+                title="XGBoost Surrogate SHAP (TreeExplainer — NOT CNN-LSTM)",
+                top_n=12,
+                theme=theme,
+            ),
             width="stretch",
         )
     with r_col:
         st.plotly_chart(
-            plot_contribution_bar(exp["ig_table"], "ig_value", title="Deep Learning Attribution — Integrated Gradients (CNN-LSTM)", top_n=12, theme=theme),
+            plot_contribution_bar(
+                exp["ig_table"],
+                "ig_value",
+                title="CNN-LSTM Joint IG — Sequence Branch (zero_hazard baseline)",
+                top_n=12,
+                theme=theme,
+            ),
             width="stretch",
         )
+        if "ig_branch_shares" in exp:
+            bs = exp["ig_branch_shares"]
+            st.caption(
+                f"**Joint IG branches (associational, not causal):** "
+                f"Sequence: **`{bs['seq_branch_pct']:.1f}%`** • "
+                f"3×3 Spatial CNN: **`{bs['spatial_branch_pct']:.1f}%`** • "
+                f"Baseline: `{bs['baseline']}` • Convergence Δ: `{bs['convergence_delta']:+.5f}`"
+            )
+        if "ig_spatial_table" in exp:
+            sp_tbl = exp["ig_spatial_table"][["label", "ig_value"]].copy()
+            sp_tbl.columns = ["3×3 Spatial Neighbor Channel", "Joint IG Contribution"]
+            st.dataframe(sp_tbl, hide_index=True, width="stretch")
 
     # Attention weights + triggered safety recommendations
     a_col, rec_col = st.columns([1.05, 1])
@@ -172,7 +207,7 @@ def render_what_if_page(bundle: Dict[str, Any], theme: str) -> None:
         arrow = "▲" if delta_pp > 0.05 else ("▼" if delta_pp < -0.05 else "•")
         render_kpi_card("Risk Change (Δ)", f"{arrow} {delta_pp:+.2f} pp", f"Raw DL Δ: {sim['delta_raw_prob']:+.3f} | XGB Δ: {sim['delta_xgb_prob']:+.3f}")
     with k4:
-        render_kpi_card("Simulated Confidence", f"{s['confidence_level']}", f"90% CI: {s['ci_low']:.1%} – {s['ci_high']:.1%}")
+        render_kpi_card("MC Dispersion / Coverage", f"{s['mc_std']:.4f}", f"History: {s['data_coverage']} • 90% MC range: {s['ci_low']:.1%} – {s['ci_high']:.1%}")
 
     c_left, c_right = st.columns([1.2, 1])
     with c_left:

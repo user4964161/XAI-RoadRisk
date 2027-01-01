@@ -1,35 +1,35 @@
 feature,label,group,mean_abs_shap,mean_signed_shap
-hist_cell_hour_rate,Historical Cell×Hour Rate,Permanent,0.62999016,0.028464658
-is_rush_hour,Peak Rush Hour,Temporary,0.105198584,0.014447838
-temperature_c,Temperature (°C),Temporary,0.07853306,-0.013434251
-dow_sin,Day of Week (sin),Temporary,0.0677493,-0.012616475
-hour_cos,Time of Day (cos),Temporary,0.05775826,-0.0018151192
-hist_cell_crash_rate,Historical Cell Crash Rate,Permanent,0.055662252,0.0008951539
-hour_sin,Time of Day (sin),Temporary,0.05074525,-0.00019191085
-dow_cos,Day of Week (cos),Temporary,0.047334168,-0.0016767309
-cloud_cover_pct,Cloud Cover (%),Temporary,0.046995603,0.0012396388
-neighbor_lag_crash_1,Neighbor Crashes (Prev 3h),Temporary,0.04232603,0.0034678117
-visibility_m,Visibility (m),Temporary,0.04118704,0.0048850216
-wind_speed_kmh,Wind Speed (km/h),Temporary,0.029118735,-0.010615429
-rain_mm,Rainfall (mm / 3h),Temporary,0.020790614,-0.0022104823
-humidity_pct,Relative Humidity (%),Temporary,0.02026223,-0.006900587
-neighbor_rolling_4,Neighbor Rolling Crashes (12h),Temporary,0.017129296,0.0005306859
-rolling_crash_8,Rolling Crashes (24h),Temporary,0.014303165,-0.0014825109
-lag_crash_1,Crashes (Prev 3h),Temporary,0.014070245,-0.00015373371
-traffic_signal_count,Traffic Signal Count,Permanent,0.012292366,-0.0014854756
-is_dark,Darkness / Nighttime,Temporary,0.010470827,0.0013890753
-road_density,Road Density (km/km²),Permanent,0.01010171,-0.0038634653
-intersection_count,Intersection Count,Permanent,0.009434037,-0.00095302967
-cell_lon_norm,Longitude Position,Permanent,0.009051753,-0.0017926482
-is_weekend,Weekend Indicator,Temporary,0.008582365,-0.0016364745
-avg_speed_limit,Avg Speed Limit (km/h),Permanent,0.006224669,-0.0022949416
-major_road_ratio,Major Arterial Ratio,Permanent,0.0060679964,-0.0023635055
-cell_lat_norm,Latitude Position,Permanent,0.0051857275,-0.0009157656
-lag_crash_4,Crashes (12h Ago),Temporary,0.0050016507,-0.0001654749
-rolling_crash_4,Rolling Crashes (12h),Temporary,0.0047431765,-0.0002940901
-snowfall_cm,Snowfall (cm / 3h),Temporary,0.004271288,-0.0010509433
-lag_crash_2,Crashes (6h Ago),Temporary,0.0031411473,-0.0005958947
-lag_crash_8,Crashes (24h Ago),Temporary,0.0020023913,0.00022466498
-is_wet_or_icy,Wet / Icy Road Risk,Temporary,0.0014074475,-0.00021356918
-is_freezing,Freezing Condition (≤0.5°C),Temporary,0.00093256286,-0.00019363618
-is_arterial_hub,Major Arterial Hub,Permanent,0.0004289771,1.9935684e-05
+hist_cell_hour_rate,Historical Cell×Hour Rate,Spatio-Temporal Prior,0.6528707,-0.0787737
+is_rush_hour,Peak Rush Hour,Temporary,0.12372326,0.015840527
+dow_sin,Day of Week (sin),Temporary,0.07608579,-0.010652742
+temperature_c,Temperature (°C),Temporary,0.07267044,-0.009810808
+hist_cell_crash_rate,Historical Cell Crash Rate,Spatio-Temporal Prior,0.06916722,-0.0009248507
+hour_cos,Time of Day (cos),Temporary,0.05946295,-0.0069552404
+hour_sin,Time of Day (sin),Temporary,0.04808218,-0.000860431
+dow_cos,Day of Week (cos),Temporary,0.042322744,-0.0008546875
+neighbor_lag_crash_1,Neighbor Crashes (Prev 3h),Temporary,0.039557133,1.3367571e-05
+cloud_cover_pct,Cloud Cover (%),Temporary,0.03891557,-0.0017237273
+visibility_m,Visibility (m),Temporary,0.03051105,-0.0005893879
+humidity_pct,Relative Humidity (%),Temporary,0.021138826,-0.0016284821
+rain_mm,Rainfall (mm / 3h),Temporary,0.021096136,-0.00044973491
+wind_speed_kmh,Wind Speed (km/h),Temporary,0.018615548,-0.004612599
+neighbor_rolling_4,Neighbor Rolling Crashes (12h),Temporary,0.01815476,-0.0027821048
+lag_crash_1,Crashes (Prev 3h),Temporary,0.015255572,0.0013225905
+is_dark,Darkness / Nighttime,Temporary,0.015052858,-0.0005237446
+rolling_crash_8,Rolling Crashes (24h),Temporary,0.01491375,-0.0019455089
+is_weekend,Weekend Indicator,Temporary,0.012384257,-0.003104252
+traffic_signal_count,Traffic Signal Count,Permanent,0.011315988,0.00024846423
+intersection_count,Intersection Count,Permanent,0.010904472,-0.0035829498
+road_density,Road Density (km/km²),Permanent,0.008384395,-0.002323167
+cell_lon_norm,Longitude Position,Permanent,0.007716543,-0.0021838925
+snowfall_cm,Snowfall (cm / 3h),Temporary,0.007677906,-0.0019576473
+major_road_ratio,Major Arterial Ratio,Permanent,0.006991488,-0.0022798318
+rolling_crash_4,Rolling Crashes (12h),Temporary,0.006857933,-0.00091237953
+cell_lat_norm,Latitude Position,Permanent,0.0066790995,-0.0004880482
+lag_crash_4,Crashes (12h Ago),Temporary,0.005905886,0.00040331847
+avg_speed_limit,Avg Speed Limit (km/h),Permanent,0.005662655,-0.0009341126
+is_wet_or_icy,Wet / Icy Road Risk,Temporary,0.0034888156,-0.00026872498
+lag_crash_8,Crashes (24h Ago),Temporary,0.002796487,0.00033514327
+is_freezing,Freezing Condition (≤0.5°C),Temporary,0.0016960698,-0.0003931312
+lag_crash_2,Crashes (6h Ago),Temporary,0.0015634744,-0.00015056306
+is_arterial_hub,Major Arterial Hub,Permanent,0.0005140052,-0.00015280029

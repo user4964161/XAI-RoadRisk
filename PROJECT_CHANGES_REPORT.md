@@ -178,3 +178,185 @@ Built a complete, modular, tested, end-to-end research platform powered by real 
 - `git remote -v` → confirmed `origin` fetch/push URLs.
 - `git fetch origin` → succeeded (`50ebc21 Initial commit` fetched to `origin/main`).
 - Git commit hash: *pending explicit approval*.
+
+---
+
+## Entry #005 — Independent Read-Only Technical Audit
+
+- **Timestamp:** `2026-12-27 19:22 IST`
+- **User Prompt Summary:** Perform a strict independent technical audit across 11 areas (temporal leakage, target definition, spatial leakage, feature engineering, model evaluation, ablation studies, explainability, uncertainty, What-If simulator, risk-aware routing, reproducibility), save report as `TECHNICAL_AUDIT_REPORT.md`, preserve `PROJECT_CHANGES_REPORT.md`, and do **not** modify existing project code.
+
+### Before
+- No independent technical audit report existed; earlier build report summarized happy-path checks without checking same-window weather, What-If `hist_cell_hour_rate` staleness, MC Dropout error correlation, or apples-to-apples calibration.
+
+### After
+- Executed comprehensive read-only verification scripts against actual saved Parquet datasets, scaler, model predictions, SHAP/IG artifacts, What-If engine, and OSMnx router.
+- Saved full evidence-backed audit to [TECHNICAL_AUDIT_REPORT.md](file:///home/rohit/Desktop/S8_Project/TECHNICAL_AUDIT_REPORT.md) documenting **`14` concrete findings**: `3 High` (**F-01** same-window weather, **F-02** stale `hist_cell_hour_rate` in `run_what_if()`, **F-03** negative MC Dropout error correlation), `7 Medium` (**F-04**–**F-10**), and `4 Low` (**F-11**–**F-14**).
+- Confirmed **zero existing source code, config, dataset, model, or dashboard files were modified**.
+
+### Files Added / Modified
+- Added: [TECHNICAL_AUDIT_REPORT.md](file:///home/rohit/Desktop/S8_Project/TECHNICAL_AUDIT_REPORT.md)
+- Modified: `PROJECT_CHANGES_REPORT.md` (appended Entry #005 only; all previous entries preserved)
+
+### Tests & Verification
+- `.venv/bin/pytest -v` → **`8/8 passed`** in `2.64s`.
+- Verified metric reproduction from `data/processed/test_predictions.parquet` (exact match to 4 decimals on PR-AUC/ROC-AUC/Brier; `±0.0001` `float32` rounding diffs noted on F1/FAR).
+- Git commit status: *uncommitted / pending user approval*.
+
+---
+
+## Entry #006 — P0 Critical Remediation (F-01, F-02, F-03) on `fix/p0-research-validity`
+
+- **Timestamp:** `2026-12-27 19:42 IST`
+- **User Prompt Summary:** Implement the three P0 High-severity audit findings (**F-01** same-window weather leakage, **F-02** stale `hist_cell_hour_rate` in What-If Simulator, **F-03** misleading MC Dropout confidence labels) on branch `fix/p0-research-validity`, add regression tests, retrain & regenerate artifacts, update dashboard labels, update `README.md`, and write `P0_REMEDIATION_REPORT.md`. Do not push or start P1 without approval.
+
+### Before
+- Weather at bucket `t` used contemporaneous hours `[t, t+1h, t+2h]` inside the outcome window (with `.bfill()`).
+- `run_what_if()` froze `hist_cell_hour_rate` at the baseline hour and used unseeded MC Dropout draws.
+- Raw MC Dropout `mc_std` was negatively correlated with error (`ρ = -0.1969`) yet labeled `HIGH/MEDIUM/LOW Prediction Confidence`.
+- Pre-P0 headline PR-AUC: `CNN-LSTM-Attention = 0.2683`, `XGBoost = 0.2679`, `Random Forest = 0.2663`.
+
+### After
+- **F-01:** Shifted weather aggregation forward by `+3h` (`weather_obs_max_ts < time_bucket`, `min_gap_h = 1.0`, `max_gap_h = 1.0` across all `531,440` rows; dropped `.bfill()`). Saved training-only `data/processed/cell_hour_priors.parquet` (`728` rows). Retrained all 5 models + 4 ablations + XAI.
+  - **Post-P0 test PR-AUC:** **XGBoost `0.2683`** (ROC-AUC **`0.7381`**), Random Forest `0.2655` (**F1 `0.3095`**), CNN-LSTM-Attention `0.2642` (ROC-AUC `0.7348`, F1 `0.3080`, FAR `0.1635`, calibrated Brier `0.08605`), Logistic Regression `0.2582`, Historical Frequency `0.2527`.
+  - **Post-P0 XAI:** SHAP faithfulness **`7.05×`**, IG faithfulness **`4.10×`**, SHAP stability **`0.7996 ± 0.1258`**, SHAP↔IG agreement **`0.3323`**.
+- **F-02:** `run_what_if()` loads `cell_hour_priors.parquet`, snaps `hour` to 3-hour bucket, updates `hist_cell_hour_rate` consistently, overrides changed inputs only, and uses `torch.random.fork_rng(devices=[])` + fixed seed (`Unchanged Baseline`: `Δ = +0.0000`; `Night 3AM`: prior `0.5675 → 0.1855`, `xgb Δ = -0.3707`).
+- **F-03:** Added `std_logit`, `pred_entropy`, and `mutual_info` (BALD) plus `evaluate_uncertainty_metric()` (`outputs/metrics/uncertainty_evaluation.json`). Confirmed all epistemic MC Dropout signals correlate negatively with squared error (`ρ = -0.2219` to `-0.5992`, `AURC = 0.09098–0.10194`) vs aleatoric baseline `p*(1-p)` (`ρ = +0.9115`, `AURC = 0.04180`). Removed misleading `confidence_level` / `Prediction Confidence` labels from predictions and dashboard; replaced with transparent `data_coverage` + raw MC dispersion (`prob σ`, `logit σ`, `BALD MI`).
+
+### Bugs Fixed
+- Replaced `torch.fork_rng` (non-existent attribute in `torch 2.16.0`) with `torch.random.fork_rng` in `src/risk/engine.py`.
+- Synced `outputs/metrics/thresholds.json` keys (`mc_std_lower_max`, `mc_std_moderate_max`, `epistemic_reliable_for_confidence_labels`) with updated `src/models/train.py`.
+
+### Files Added / Modified
+- Added: `tests/test_p0_remediation.py`, `P0_REMEDIATION_REPORT.md`, `outputs/metrics/uncertainty_evaluation.json` (plus untracked local `data/processed/cell_hour_priors.parquet`)
+- Modified: `src/data/preprocess.py`, `src/models/cnn_lstm_attn.py`, `src/models/metrics.py`, `src/models/train.py`, `src/risk/engine.py`, `dashboard/components/charts.py`, `dashboard/components/ui.py`, `dashboard/pages_views/monitoring.py`, `dashboard/pages_views/analysis_sim.py`, `dashboard/pages_views/xai_recs_hist.py`, `dashboard/pages_views/perf_about.py`, `outputs/metrics/*`, `outputs/shap/*`, `data/processed/dataset_summary.json`, `README.md`, `PROJECT_CHANGES_REPORT.md` (appended Entry #006)
+
+### Tests & Verification
+- `.venv/bin/pytest -v` → **`13/13 passed`** in `3.96s`.
+- Streamlit `AppTest` sweep → **`9/9` dashboard pages passed (`0` exceptions)**.
+- Git commit status: *uncommitted on branch `fix/p0-research-validity`; pending user approval (do not push without approval)*.
+
+---
+
+## Entry #007 — P1 Methodology Validity Remediation (F-06, F-08, F-05, F-04, F-09) on `fix/p1-methodology-validity`
+
+- **Timestamp:** `2026-12-27 20:21 IST`
+- **User Prompt Summary:** Remediate all five P1 findings on branch `fix/p1-methodology-validity` branched from P0 commit `13067ba`: **F-06** (train-only cell selection & metadata fallbacks), **F-08** (fair validation-only calibration across all 5 models), **F-05** (3-group attribution taxonomy, remove fake `*_signed`, per-feature averages, non-causal framing), **F-04** (separate XGBoost Surrogate SHAP vs direct CNN-LSTM IG + IG stability), and **F-09** (true channel-drop multi-seed ablations). Stop before pushing, merging, or starting P2.
+
+### Before
+- Active cells (`91`) and crash-speed/name fallbacks used full 2024–2025 crashes (cell `3_9` admitted with `17` train crashes).
+- Only `CNN-LSTM-Attention` was Platt-calibrated; `model_comparison.csv` compared raw weighted-loss Brier (`~0.20`) against calibrated `Historical Frequency` (`0.0866`).
+- `hist_cell_crash_rate` & `hist_cell_hour_rate` were grouped inside "Permanent" (claiming `52.8%` Permanent); global `mean_abs` stored under `*_signed`; no per-feature normalization; SHAP not explicitly labeled as XGBoost surrogate; no IG stability test.
+- Ablations used zero-masking (unchanged parameters), mismatched epoch cap (`14` vs `25`), and single seed (`42`).
+
+### After
+- **F-06:** Derived active cells (`90` cells; `3_9` excluded; min train crashes = `42`), fallback speeds, road names, and crash totals strictly from train period (`525,600` panel rows, `67,517` crashes retained, F-01 weather lag intact).
+- **F-08:** Added `compute_ece()` and applied val-only Platt scaling to **all 5 models** (`test`: `79,020` rows, `pos_rate = 10.57%`):
+  - `XGBoost`: PR-AUC **`0.2687`**, ROC-AUC **`0.7342`**, F1 **`0.3092`**, FAR **`0.1439`**, Brier `0.20350 →` **`0.08672`**, ECE `0.31421 → 0.00427`.
+  - `Random Forest`: PR-AUC `0.2652`, ROC-AUC `0.7328`, F1 `0.3087`, FAR `0.1860`, Brier `0.19032 → 0.08699`, ECE `0.29758 → 0.00827`.
+  - `CNN-LSTM-Attention`: PR-AUC `0.2642`, ROC-AUC `0.7328`, F1 **`0.3092`**, FAR `0.1504`, Brier `0.21651 → 0.08685`, ECE `0.33712 →` **`0.00390`**.
+  - `Logistic Regression`: PR-AUC `0.2585`, ROC-AUC `0.7220`, F1 `0.2990`, FAR `0.1925`, Brier `0.20831 → 0.08763`, ECE `0.32991 → 0.00780`.
+  - `Historical Frequency`: PR-AUC `0.2527`, ROC-AUC `0.7205`, F1 `0.3022`, FAR `0.2094`, Brier `0.08757 → 0.08800`, ECE `0.00482 → 0.01647`.
+- **F-05 & F-04:** 3-group associational attribution (`Permanent` `8`, `Spatio-Temporal Priors` `2`, `Temporary` `24`), zero fake `*_signed` on `mean_abs`, per-feature averages reported:
+  - XGBoost Surrogate SHAP: Perm `3.94%` (`0.0073`/feat), Prior **`48.85%` (`0.3610`/feat)**, Temp `47.22%` (`0.0291`/feat) | Faithfulness **`4.41×`** | Stability **`0.8279 ± 0.1344`**.
+  - CNN-LSTM Direct IG: Perm `11.99%` (`0.1184`/feat), Prior `18.67%` (**`0.7371`/feat**), Temp **`69.34%` (`0.2282`/feat)** | Faithfulness `2.51×` | Stability **`0.9942 ± 0.0036`**.
+  - Cross-model rank agreement: **`0.5089`**.
+- **F-09:** Genuine channel-drop `3`-seed ablation (`15` GPU runs, `12` max epochs, `batch=512`, saved `ablation_per_seed.csv`):
+  - Full (`34` feats, `84,757` params): `0.2654 ± 0.0011`
+  - w/o Spatial 2D CNN (`80,869` params): `0.2649 ± 0.0011`
+  - w/o Temporal Attention (`82,645` params): **`0.2685 ± 0.0004`**
+  - w/o Weather (`25` feats, `81,355` params): **`0.2679 ± 0.0006`** (best ROC-AUC `0.7355`, F1 `0.3104`, Cal Brier `0.0866`, Cal ECE `0.0026`)
+  - w/o OSM Road Topology (`28` feats, `82,489` params): `0.2650 ± 0.0007`
+
+### Files Added / Modified
+- Added: `tests/test_p1_remediation.py`, `P1_REMEDIATION_REPORT.md`, `outputs/metrics/ablation_per_seed.csv`
+- Modified: `config.yaml`, `src/data/preprocess.py`, `src/models/metrics.py`, `src/models/train.py`, `src/explainability/xai.py`, `src/risk/engine.py`, `dashboard/components/charts.py`, `dashboard/pages_views/{analysis_sim,xai_recs_hist,perf_about}.py`, `data/processed/dataset_summary.json`, `outputs/metrics/*`, `outputs/shap/*`, `README.md`, `PROJECT_CHANGES_REPORT.md` (appended Entry #007)
+
+### Tests & Verification
+- `.venv/bin/pytest -v` → **`18/18 passed`** in `3.82s`.
+- Streamlit `AppTest` sweep → **`9/9` dashboard pages passed (`0` exceptions)**.
+- Git status: *uncommitted on `fix/p1-methodology-validity`; awaiting user review and explicit approval before committing/pushing or starting P2*.
+
+---
+
+## Entry #008 — P2 Reproducibility, Routing, Joint IG & Documentation (F-10–F-14) on `fix/p2-reproducibility-routing`
+
+- **Timestamp:** `2026-12-27 20:30 IST`
+- **User Prompt Summary:** Implement P2 findings on `fix/p2-reproducibility-routing` branched from P1 commit `fce21bb`: **F-10** (hardened non-mutating routing with OSM speeds & midpoints), **F-11** (joint `(x_seq, x_spatial)` IG with convergence delta & 3 baselines), **F-12** (pinned lockfile + seeded DataLoader + deterministic cuDNN + repeatability check), **F-13** (explain `630`/`637` skipped sequence windows & warmup), and **F-14** (targeted regression tests). Stop before pushing, merging, or starting additional features.
+
+### Before
+- `compare_routes()` used constant `40 km/h`, origin-node-only risk, network-mean fallback, mutated cached `G` in-place, and gave no warning on out-of-coverage timestamps.
+- Integrated Gradients held `x_spatial` fixed (zero spatial attribution) and only tested a `train_mean` baseline without convergence delta.
+- No pinned lockfile, unseeded `DataLoader` shuffle, and cuDNN determinism unset.
+- Initial `630`/`637` sequence window offset and warmup details were under-documented.
+
+### After
+- **F-10 (`src/risk/engine.py`, `dashboard/pages_views/monitoring.py`):** Added `_parse_edge_speed_kmh()` (`2,269/17,948` explicit OSM `maxspeed`, `15,679` highway-class fallback), edge-midpoint mapping, local non-mutating `nx.DiGraph`, `25th`-percentile fallback (`5` uncovered edges), and explicit out-of-coverage warnings (`5_7→6_8`: `-14.8%` risk for `+0.1 min`; `5_8→7_5`: `-23.3%` risk for `+0.3 min`).
+- **F-11 (`src/explainability/xai.py`, `outputs/metrics/ig_joint_audit.json`):** Added `compute_joint_integrated_gradients()` and `run_joint_ig_baseline_audit()` across `train_mean`, `zero_hazard` (`mean |Δ| = 0.00007`, stability `ρ = 0.9908 ± 0.0066`, `96.79%` seq / `3.21%` spatial), and `low_risk_p05` (`mean |Δ| = 0.00080`, `95.82%` / `4.18%`).
+- **F-12 (`requirements-lock.txt`, `src/models/train.py`, `outputs/metrics/reproducibility_check.json`):** Generated `92`-package lockfile; seeded RNGs + `DataLoader` generators/workers + deterministic cuDNN (`warn_only=True`). Controlled 2-run GPU test matched exactly (`max_abs_train_loss_diff = 0.0`, `max_abs_val_pr_auc_diff = 0.0`).
+- **F-13 (`README.md`, `P2_REMEDIATION_REPORT.md`):** Documented `24h` warmup drop and `90 × 7 = 630` (post-P1) / `91 × 7 = 637` (pre-P1) initial sequence window skips.
+- **F-14 (`tests/test_p2_remediation.py`):** Added `5` targeted P2 regression tests (total suite: `23` tests).
+
+### Files Added / Modified
+- Added: `requirements-lock.txt`, `tests/test_p2_remediation.py`, `P2_REMEDIATION_REPORT.md`, `outputs/metrics/ig_joint_audit.json`, `outputs/metrics/reproducibility_check.json`
+- Modified: `src/risk/engine.py`, `src/explainability/xai.py`, `src/models/train.py`, `dashboard/pages_views/monitoring.py`, `README.md`, `PROJECT_CHANGES_REPORT.md` (appended Entry #008)
+
+### Tests & Verification
+- Full `pytest -v` (`23` tests) and `9/9` Streamlit `AppTest` sweep run immediately prior to local commit.
+- Git status: *committed locally on `fix/p2-reproducibility-routing` only; not pushed or merged*.
+
+---
+
+## Entry #009 — F-10 Uncovered-Edge Fallback Correction (`p25 → p75` Prior & No Silent Zero Risk)
+
+- **Timestamp:** `2026-12-27 20:37 IST`
+- **User Prompt Summary:** Correct the F-10 uncovered-edge risk fallback from optimistic `p25` to conservative upper-quartile **`p75`** risk prior (not measured risk), handle empty/out-of-coverage timestamps explicitly without silently assigning `0.0` risk, add 4 targeted regression tests, verify the 5 Chicago OD pairs, update docs, run full pytest + 9-page AppTests, and **do not commit or push** yet (preserving commit `6df9b05`).
+
+### Before
+- `compare_routes()` assigned `p25` (`quantile(..., 0.25)`) to uncovered edges — an **optimistic** low-risk bias when higher `dl_risk_score` means higher accident risk.
+- Out-of-coverage timestamps silently assigned `fallback_risk = 0.0` and returned a `safest` path with `avg_risk = 0.0`.
+
+### After
+- Changed in-coverage uncovered-edge fallback to **`p75` (`quantile(..., 0.75)`)**, explicitly documented as a conservative upper-quartile risk prior for unmodeled edges (not measured risk), and exposed `fallback_risk_method = "p75_upper_quartile_prior"`.
+- Changed out-of-coverage/empty timestamps to `fallback_risk_used = None`, `fallback_risk_method = "unavailable_no_coverage"`, `safest = None`, `fastest["avg_risk"] = None`, with an explicit warning — zero risk is never silently assigned. Updated dashboard map/KPI card to handle `safest = None` cleanly.
+- Verified synthetic graph shortcut test (unmodeled 200 m shortcut receives `p75` and does not beat modeled 220 m low-risk path) and full-coverage graph test (`uncovered_edges == 0`).
+- Verified all 5 existing Chicago OD pairs (`5_7→6_8`, `4_7→7_3`, `5_8→7_5`, `3_8→4_8`, `5_7→3_8`) produced **0 path changes** (`uncov_edges = 0` on all 5, expected since the 5 uncovered edges are a dead-end Museum Campus loop).
+
+### Files Modified
+- `src/risk/engine.py`, `dashboard/components/charts.py`, `dashboard/pages_views/monitoring.py`, `tests/test_p2_remediation.py`, `README.md`, `P2_REMEDIATION_REPORT.md`, `PROJECT_CHANGES_REPORT.md` (appended Entry #009 only; all prior entries preserved)
+
+### Tests & Verification
+- Full `pytest -v` (`24` tests) and `9/9` dashboard `AppTest` sweep executed; commit `6df9b05` preserved untouched; changes left uncommitted for review.
+
+---
+
+## Entry #010 — R3-09: Production Joint Spatial-Temporal Integrated Gradients (`09dcf34`)
+
+- **Branch / Commit:** `fix/r3-09-production-joint-ig` — `09dcf3438cef7507066b79a9bfe800fe7cec105c` (parent `49aba37`).
+- **Objective & Motivation:** The Phase 3 independent research audit found that `compute_joint_integrated_gradients()` existed only inside the standalone audit helper while production callers (`RiskAssessmentEngine.explain_single()` and `run_explainability_pipeline()`) still called legacy sequence-only IG with the `train_mean` baseline, holding `x_spatial` fixed.
+- **Implementation Changes:** Integrated `compute_joint_integrated_gradients()` with the shared `build_zero_hazard_baselines()` helper into both `explain_single()` and `run_explainability_pipeline()` (`src/explainability/xai.py`, `src/risk/engine.py`), regenerated `outputs/metrics/xai_validation.json` and `outputs/shap/*` (adding `ig_spatial_channels.csv` and `ig_spatial_mean_abs.npy`), updated the dashboard (`dashboard/pages_views/xai_recs_hist.py`) to display both attribution branches with non-causal labels, added documentation notes explaining branch-share aggregation asymmetry (`sum_T` before `abs` for temporal vs voxelwise `abs` for spatial), and added `tests/test_r3_09_production_joint_ig.py`. XGBoost SHAP remained independent and explicitly labeled as surrogate tabular explanations.
+- **Validation & Test Evidence:** `28/28` pytest passed (`9.41s`); `9/9` Streamlit `AppTest` pages passed (`0` exceptions); production `zero_hazard` IG verified non-zero spatial gradients (`mean |Δ| = 0.00049`, `max |Δ| = 0.00313`).
+- **Important Findings:** Production joint IG reports **`96.76%` sequence / `3.24%` spatial** mean branch share, spatial channel mean `|attr|` `[0.03896, 0.04122, 0.02219]`, `SHAP↔IG` rank agreement `0.6779`, XGBoost SHAP stability `0.8068 ± 0.1223`, and IG stability `0.9851 ± 0.0131` (subsequently flagged as small/skewed `n=15` sample in R3-10).
+- **Known Limitations:** Single-split `2025-09..12` test window; `zero_hazard` baseline still kept `hist_cell_crash_rate` at training mean (`0.1093`) in sequence while spatial channel 2 used `0.0` (addressed in R3-10); `ig_steps` defaults differ across callers (`20` in `engine.py`, `24` in `xai.py`/`config.yaml`).
+
+---
+
+## Entry #011 — R3-02: Expanding-Window CY2025 Seasonal Evaluation (`27db3f0`)
+
+- **Branch / Commit:** `fix/r3-02-seasonal-validation` — `27db3f04277c7fb9bec94d23304bd21f7d78f0ca` (parent `09dcf34`).
+- **Objective & Motivation:** Under the single 70/15/15 split, validation was summer-only (`2025-05-26..2025-09-13`, `0.0%` freezing) while test was autumn/winter (`24.6%` freezing), and the same validation split was reused for early stopping, Platt calibration, and F1 threshold selection (R3-06).
+- **Implementation Changes:** Added standalone `src/models/seasonal_cv.py` (4 expanding-window folds `F1`–`F4` covering all 12 months of CY2025 out-of-time with zero-bucket purge, `3h` touch gaps, causal historical context preserved, fold-local active-cell selection, fold-local scaling/priors/metadata, strict 5-role separation `Train → Val → Cal-fit → Thr-sel → Test`, sequence-aligned `skip-7` training rows for all 5 models including `Historical Frequency`, and `XGBoost` early stopping `early_stopping_rounds=30` on `Val` `aucpr`). Saved isolated artifacts to `outputs/metrics/seasonal_cv_*.{csv,json}` and gitignored `data/processed/seasonal_cv_oot_predictions.parquet`. Added `tests/test_r3_02_seasonal_cv.py`. Preserved all `18/18` original 70/15/15 production artifact SHA-256 hashes untouched.
+- **Validation & Test Evidence:** `32/32` pytest passed (`15.13s`); independent audit confirmed `0 / 262,080` label mismatches vs `panel_dataset.parquet`, `0` duplicate `(cell_id, time_bucket)` keys, `2,920/2,920` CY2025 timestamps covered, `XGBoost` default `predict_proba` matches `best_iteration` to `0.00e+00`, and metric recalculation matches saved CSV/JSON within `4.96e-05`.
+- **Important Findings:** Pooled CY2025 (`262,080` rows, `28,927` positives, `11.04%`): **XGBoost** leads PR-AUC (`0.2807`), ROC-AUC (`0.7369`), Brier_cal (`0.08969`), ECE_cal (`0.00221`), and snow slice (`0.2533`); **CNN-LSTM-Attention** leads pooled F1 (`0.3206`) and macro F1 (`0.3191 ± 0.0229`), ranking 3rd on PR-AUC (`0.2757`) behind RF (`0.2771`). Opposite-signed seasonal calibration bias cancels in pooled means: **`F2` (winter → spring) under-predicts** (`−0.01264` to `−0.02250`), while **`F4` (late summer → autumn/winter) over-predicts** (`+0.00453` to `+0.01629`).
+- **Known Limitations:** `F1` trains on 9 months (`89` cells, excl. `1_9`); transitional 22–23 day `Cal-fit`/`Thr-sel` blocks still cross seasonal boundaries; macro SD across 4 quarters is descriptive (not a CI); `OSM` snapshot (`2026-12-26 UTC`) applied retroactively to `2024–2025`; 6 clipped rain spikes (`>35 mm/3h`, max `131.0 mm`); ran on `cpu` (`1,440.42s`) post-restart; Platt scaling worsens already-calibrated `Historical Frequency` in `F2`/`F4`.
+
+---
+
+## Entry #012 — R3-10: Rigorous Seasonal Joint IG Faithfulness & Robustness (`492797c`)
+
+- **Branch / Commit:** `fix/r3-10-ig-faithfulness` — `492797cebb00dbe239bb386674821d87b6e7ee00` (parent `27db3f0`).
+- **Objective & Motivation:** Audits of R3-09 revealed skewed small subsets (`IG n=40` was `67.5%` positive; `Faithfulness n=30` and `Stability n=15` were `80.0%` positive with `0` snow), contradictory single-feature zero-masking (breaking trig unit circles, binary flags, and thermal consistency), unsigned `abs()` faithfulness metrics, ignoring `x_spatial` during masking, adding Gaussian noise to binary/cyclic/non-negative channels, and cross-branch baseline mismatch.
+- **Implementation Changes:** Added isolated `src/explainability/ig_eval.py` (Option B: trained and saved 4 fold-specific CNN-LSTM-Attention checkpoints + preprocessing contexts under gitignored `outputs/models/ig_r3_10/fold_{1..4}/` with bitwise parity `max|Δraw| = 0.0`, `ρ = 1.0` vs R3-02). Implemented mutually exclusive partition (`G1`–`G8` covering all `34` sequence features + all `27` spatial voxels with `G7` center `(1,1)` vs `G8` ring separated), real physically valid `train` baselines (primary low-risk + conditional same-season/darkness, all 8 timesteps verified), `n=400` unique two-stage stratified CY2025 OOT samples (`100/quarter`, `89/90` cells, `12/12` months, `24` snow, `47` fog, `79` rain, `74` freezing) with exact inclusion probabilities and Hájek ratio weights, `1,000`-resample day-cluster bootstrap CIs, separated **Experiment A (`signed-attribution descending ordering`: IG, Grad×Input, 5-seed Random)** and **Experiment B (unsigned `|IG|`, `|GxI|`, `|x−b|`, 5-seed Random with distance-to-original curves)** stratified by `above_baseline` (`n=282`) / `below_baseline` (`n=118`) / `at_baseline` (`n=0`), `E1/E2/E3` branch masking, and `R1–R4` robustness tests. Saved `outputs/metrics/ig_r3_10_validation.json`, `outputs/metrics/ig_r3_10_curves.csv`, and `outputs/shap/ig_r3_10_bundle.npz`. Added `tests/test_r3_10_ig_faithfulness.py` (`7` tests). Followed by minimal doc-only wording correction replacing `"signed risk-increasing ordering"` with `"signed-attribution descending ordering"`.
+- **Validation & Test Evidence:** `39/39` pytest passed (`19.89s` in final integration audit); `9/9` Streamlit `AppTest` pages passed; `26/26` original production/R3-02/XAI hashes and `9/9` R3-10 checkpoint/context/bundle hashes verified `OK`; independent trapezoid recalculation across `63` curves matched JSON within `6.88e-06`.
+- **Important Findings:** Hájek-weighted `ρ_faith(E3 joint) = +0.7735 [+0.7415, +0.8014]`, `Comp⁺ k=1/2 = +0.5755 / +0.8095`, `Comp⁻ k=1/2 = −0.7365 / −0.8563`, `E2` full spatial mask `Δz = +0.0256 [+0.0087, +0.0414]`. In Experiment B, `ins_DIST` is strictly monotonic across all strata (`|IG|=0.2506 < |GxI|=0.3092 < |x−b|=0.4624 < Rnd=0.5891`). Weather perturbation stability `ρ = 0.9953` (`Top-5 Jacc = 0.9890`); adjacent-step (`n=88`) `ρ = 0.7293`; step convergence `|Δ|` drops `0.0088 → 0.0008 → 0.0000` (`24 → 48 → 96` steps). Substantial baseline sensitivity observed (`ρ = 0.2301`, `Top-5 Jacc = 0.3340`; full-sample spatial voxelwise share shifts **`1.87%` primary → `4.78%` conditional**).
+- **Known Limitations:** Hájek ratio estimates carry finite-sample ratio bias (`Kish ESS = 135.56 / 400`, `33.89%`, `weight CV = 1.3967`, `raw HT sum = 267,137.96` vs `N = 262,080`); Experiment A raw negative `del_AUC` reflects overshoot below `z(b)` and leaves negative drivers last on `below_baseline` samples; Experiment B `del_DIST` is non-monotonic and `|x−b|` sums heterogeneous unnormalized scales across unequal group sizes (`|x−b|` beats `|IG|` on `below_baseline` `del_DIST`); per-quarter/hazard-slice diagnostics lack separate CIs; interventional group masking breaks inter-group correlations (non-causal).

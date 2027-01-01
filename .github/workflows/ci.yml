@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-and-integrity-tests:
+    name: Unit Tests & Static Checks (CPU, Clean Checkout)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install CPU-compatible dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # Install CPU-only PyTorch wheel first so requirements.txt does not pull CUDA wheels on CPU runners.
+          # Full local CUDA-13 Linux pins live in requirements-lock.txt.
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.3.0"
+          pip install -r requirements.txt
+
+      - name: Compile-check Python sources & tests
+        run: |
+          python -m compileall -q src dashboard scripts tests
+
+      - name: Validate tracked JSON metric artifacts
+        run: |
+          python -c "
+          import json, pathlib
+          files = sorted(pathlib.Path('outputs/metrics').glob('*.json'))
+          assert files, 'No JSON files found under outputs/metrics/'
+          for p in files:
+              json.loads(p.read_text(encoding='utf-8'))
+          print(f'Validated {len(files)} tracked JSON files.')
+          "
+
+      - name: Run artifact-independent pytest suite (23 self-contained tests)
+        # Explicitly enumerates tests that do NOT depend on gitignored local datasets
+        # (data/raw/*, data/processed/*, data/external/*) or trained model binaries (outputs/models/*).
+        # The remaining 16 tests (incl. 9-page Streamlit AppTest, which loads local parquet/checkpoints)
+        # require local artifacts generated via `python scripts/run_pipeline.py` and are NOT silently skipped.
+        run: |
+          pytest -v \
+            tests/test_core.py \
+            tests/test_p0_remediation.py::test_f03_uncertainty_evaluation_metrics_and_label_honesty \
+            tests/test_p1_remediation.py::test_f08_ece_and_fair_calibration_columns \
+            tests/test_p1_remediation.py::test_f05_three_group_attribution_taxonomy_and_no_fake_signed \
+            tests/test_p1_remediation.py::test_f04_xai_validation_explicit_model_alignment \
+            tests/test_p1_remediation.py::test_f09_genuine_channel_drop_multiseed_ablation \
+            tests/test_p2_remediation.py::test_f10_edge_speed_parser_and_fallbacks \
+            tests/test_p2_remediation.py::test_f11_joint_integrated_gradients_completeness_and_baselines \
+            tests/test_p2_remediation.py::test_f12_lockfile_and_seeded_dataloader_repeatability \
+            tests/test_r3_02_seasonal_cv.py::test_design_c_fold_boundaries_and_zero_purge \
+            tests/test_r3_09_production_joint_ig.py::test_r3_09_no_legacy_single_ig_in_production_code \
+            tests/test_r3_09_production_joint_ig.py::test_r3_09_production_xai_validation_and_artifacts \
+            tests/test_r3_10_ig_faithfulness.py::test_mutually_exclusive_sequence_and_spatial_partition \
+            tests/test_r3_10_ig_faithfulness.py::test_group_masking_coherence_and_cross_branch_alignment \
+            tests/test_r3_10_ig_faithfulness.py::test_two_stage_inclusion_probabilities_and_stratified_sample_uniqueness \
+            tests/test_r3_10_ig_faithfulness.py::test_auc_experiments_synthetic_directions_separation_and_reproducibility

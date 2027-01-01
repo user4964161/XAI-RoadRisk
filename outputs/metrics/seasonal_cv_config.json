@@ -1,0 +1,349 @@
+{
+  "protocol": "R3-02 Design C: 4-Fold Expanding-Window Seasonal CV (Zero-Bucket Purge)",
+  "executed_at_utc": "2027-01-01T15:56:01.748244+00:00",
+  "git_head": "09dcf3438cef7507066b79a9bfe800fe7cec105c",
+  "device": "cpu",
+  "torch_version": "2.16.0+cu132",
+  "seed": 42,
+  "save_models": false,
+  "purge_buckets": 0,
+  "osm_snapshot_date_utc": "2026-12-26",
+  "osm_limitation": "OSMnx road graph and static cell topology fetched on osm_snapshot_date_utc and applied retroactively to 2024-2025 crashes (R3-05).",
+  "rainfall_clip_cap_mm_3h": 35.0,
+  "independence_note": "Road-time rows are spatiotemporally autocorrelated; no independent-sample p-values are reported.",
+  "role_separation": {
+    "train": "Model weights, active cells (>=25 train crashes), cell_meta fallbacks, is_arterial_hub quantiles, historical priors, StandardScaler.",
+    "val": "Early stopping / model selection ONLY (XGBoost early_stopping_rounds=30 on aucpr; CNN-LSTM-Attention best val_pr_auc).",
+    "cal_fit": "2-parameter Platt calibration fit ONLY.",
+    "thr_sel": "Frozen F1-maximizing thresholds (thr_raw, thr_cal) ONLY.",
+    "test": "Single untouched out-of-time evaluation; zero test-set tuning."
+  },
+  "pooled_oot_checks": {
+    "rows": 262080,
+    "unique_keys": 262080,
+    "duplicate_keys": 0,
+    "unique_cy2025_timestamps": 2920,
+    "expected_cy2025_timestamps": 2920,
+    "positives": 28927,
+    "pos_rate": 0.11037
+  },
+  "total_wall_sec": 1440.42,
+  "folds": [
+    {
+      "fold_id": "F1",
+      "quarter_label": "Q1-2025",
+      "train_start": "2024-01-02 00:00:00",
+      "train_end": "2024-09-30 21:00:00",
+      "val_start": "2024-10-01 00:00:00",
+      "val_end": "2024-11-15 21:00:00",
+      "cal_fit_start": "2024-11-16 00:00:00",
+      "cal_fit_end": "2024-12-08 21:00:00",
+      "thr_sel_start": "2024-12-09 00:00:00",
+      "thr_sel_end": "2024-12-31 21:00:00",
+      "test_start": "2025-01-01 00:00:00",
+      "test_end": "2025-03-31 21:00:00",
+      "active_cells_count": 89,
+      "active_cells_hash": "468ba5a7207b1f2e",
+      "rows_seq_aligned": {
+        "train": 193753,
+        "val": 32752,
+        "cal_fit": 16376,
+        "thr_sel": 16376,
+        "test": 64080
+      },
+      "positives": {
+        "train": 21958,
+        "val": 3843,
+        "cal_fit": 1705,
+        "thr_sel": 1651,
+        "test": 6425
+      },
+      "clipped_rainfall_events": [
+        {
+          "served_time_bucket": "2024-06-23 03:00:00",
+          "weather_obs_max_ts": "2024-06-23 02:00:00",
+          "raw_rain_mm": 43.6,
+          "raw_precip_mm": 43.6,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2024-07-09 21:00:00",
+          "weather_obs_max_ts": "2024-07-09 20:00:00",
+          "raw_rain_mm": 50.8,
+          "raw_precip_mm": 50.8,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2024-11-05 03:00:00",
+          "weather_obs_max_ts": "2024-11-05 02:00:00",
+          "raw_rain_mm": 47.9,
+          "raw_precip_mm": 47.9,
+          "clipped_to_mm": 35.0,
+          "role": "val"
+        }
+      ],
+      "xgb_best_iteration": 97,
+      "dl_best_epoch": 3,
+      "dl_epochs_run": 9,
+      "timings_sec": {
+        "hist": 0.02,
+        "lr": 0.82,
+        "rf": 11.42,
+        "xgb": 0.95,
+        "dl": 163.33
+      },
+      "fold_wall_sec": 182.07
+    },
+    {
+      "fold_id": "F2",
+      "quarter_label": "Q2-2025",
+      "train_start": "2024-01-02 00:00:00",
+      "train_end": "2024-12-31 21:00:00",
+      "val_start": "2025-01-01 00:00:00",
+      "val_end": "2025-02-15 21:00:00",
+      "cal_fit_start": "2025-02-16 00:00:00",
+      "cal_fit_end": "2025-03-09 21:00:00",
+      "thr_sel_start": "2025-03-10 00:00:00",
+      "thr_sel_end": "2025-03-31 21:00:00",
+      "test_start": "2025-04-01 00:00:00",
+      "test_end": "2025-06-30 21:00:00",
+      "active_cells_count": 90,
+      "active_cells_hash": "ad34597d9561b186",
+      "rows_seq_aligned": {
+        "train": 262170,
+        "val": 33120,
+        "cal_fit": 15840,
+        "thr_sel": 15840,
+        "test": 65520
+      },
+      "positives": {
+        "train": 29186,
+        "val": 3182,
+        "cal_fit": 1507,
+        "thr_sel": 1742,
+        "test": 7707
+      },
+      "clipped_rainfall_events": [
+        {
+          "served_time_bucket": "2024-06-23 03:00:00",
+          "weather_obs_max_ts": "2024-06-23 02:00:00",
+          "raw_rain_mm": 43.6,
+          "raw_precip_mm": 43.6,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2024-07-09 21:00:00",
+          "weather_obs_max_ts": "2024-07-09 20:00:00",
+          "raw_rain_mm": 50.8,
+          "raw_precip_mm": 50.8,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2024-11-05 03:00:00",
+          "weather_obs_max_ts": "2024-11-05 02:00:00",
+          "raw_rain_mm": 47.9,
+          "raw_precip_mm": 47.9,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        }
+      ],
+      "xgb_best_iteration": 172,
+      "dl_best_epoch": 7,
+      "dl_epochs_run": 12,
+      "timings_sec": {
+        "hist": 0.03,
+        "lr": 0.64,
+        "rf": 18.39,
+        "xgb": 2.04,
+        "dl": 276.12
+      },
+      "fold_wall_sec": 301.96
+    },
+    {
+      "fold_id": "F3",
+      "quarter_label": "Q3-2025",
+      "train_start": "2024-01-02 00:00:00",
+      "train_end": "2025-03-31 21:00:00",
+      "val_start": "2025-04-01 00:00:00",
+      "val_end": "2025-05-15 21:00:00",
+      "cal_fit_start": "2025-05-16 00:00:00",
+      "cal_fit_end": "2025-06-07 21:00:00",
+      "thr_sel_start": "2025-06-08 00:00:00",
+      "thr_sel_end": "2025-06-30 21:00:00",
+      "test_start": "2025-07-01 00:00:00",
+      "test_end": "2025-09-30 21:00:00",
+      "active_cells_count": 90,
+      "active_cells_hash": "ad34597d9561b186",
+      "rows_seq_aligned": {
+        "train": 326970,
+        "val": 32400,
+        "cal_fit": 16560,
+        "thr_sel": 16560,
+        "test": 66240
+      },
+      "positives": {
+        "train": 35617,
+        "val": 3628,
+        "cal_fit": 1985,
+        "thr_sel": 2094,
+        "test": 7903
+      },
+      "clipped_rainfall_events": [
+        {
+          "served_time_bucket": "2024-06-23 03:00:00",
+          "weather_obs_max_ts": "2024-06-23 02:00:00",
+          "raw_rain_mm": 43.6,
+          "raw_precip_mm": 43.6,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2024-07-09 21:00:00",
+          "weather_obs_max_ts": "2024-07-09 20:00:00",
+          "raw_rain_mm": 50.8,
+          "raw_precip_mm": 50.8,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2024-11-05 03:00:00",
+          "weather_obs_max_ts": "2024-11-05 02:00:00",
+          "raw_rain_mm": 47.9,
+          "raw_precip_mm": 47.9,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2025-08-11 21:00:00",
+          "weather_obs_max_ts": "2025-08-11 20:00:00",
+          "raw_rain_mm": 49.3,
+          "raw_precip_mm": 49.3,
+          "clipped_to_mm": 35.0,
+          "role": "test"
+        },
+        {
+          "served_time_bucket": "2025-08-18 21:00:00",
+          "weather_obs_max_ts": "2025-08-18 20:00:00",
+          "raw_rain_mm": 131.0,
+          "raw_precip_mm": 131.0,
+          "clipped_to_mm": 35.0,
+          "role": "test"
+        },
+        {
+          "served_time_bucket": "2025-08-19 03:00:00",
+          "weather_obs_max_ts": "2025-08-19 02:00:00",
+          "raw_rain_mm": 59.4,
+          "raw_precip_mm": 59.4,
+          "clipped_to_mm": 35.0,
+          "role": "test"
+        }
+      ],
+      "xgb_best_iteration": 296,
+      "dl_best_epoch": 9,
+      "dl_epochs_run": 15,
+      "timings_sec": {
+        "hist": 0.03,
+        "lr": 1.29,
+        "rf": 24.49,
+        "xgb": 3.16,
+        "dl": 405.99
+      },
+      "fold_wall_sec": 440.0
+    },
+    {
+      "fold_id": "F4",
+      "quarter_label": "Q4-2025",
+      "train_start": "2024-01-02 00:00:00",
+      "train_end": "2025-06-30 21:00:00",
+      "val_start": "2025-07-01 00:00:00",
+      "val_end": "2025-08-15 21:00:00",
+      "cal_fit_start": "2025-08-16 00:00:00",
+      "cal_fit_end": "2025-09-07 21:00:00",
+      "thr_sel_start": "2025-09-08 00:00:00",
+      "thr_sel_end": "2025-09-30 21:00:00",
+      "test_start": "2025-10-01 00:00:00",
+      "test_end": "2025-12-31 21:00:00",
+      "active_cells_count": 90,
+      "active_cells_hash": "ad34597d9561b186",
+      "rows_seq_aligned": {
+        "train": 392490,
+        "val": 33120,
+        "cal_fit": 16560,
+        "thr_sel": 16560,
+        "test": 66240
+      },
+      "positives": {
+        "train": 43324,
+        "val": 4007,
+        "cal_fit": 1993,
+        "thr_sel": 1903,
+        "test": 6892
+      },
+      "clipped_rainfall_events": [
+        {
+          "served_time_bucket": "2024-06-23 03:00:00",
+          "weather_obs_max_ts": "2024-06-23 02:00:00",
+          "raw_rain_mm": 43.6,
+          "raw_precip_mm": 43.6,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2024-07-09 21:00:00",
+          "weather_obs_max_ts": "2024-07-09 20:00:00",
+          "raw_rain_mm": 50.8,
+          "raw_precip_mm": 50.8,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2024-11-05 03:00:00",
+          "weather_obs_max_ts": "2024-11-05 02:00:00",
+          "raw_rain_mm": 47.9,
+          "raw_precip_mm": 47.9,
+          "clipped_to_mm": 35.0,
+          "role": "train"
+        },
+        {
+          "served_time_bucket": "2025-08-11 21:00:00",
+          "weather_obs_max_ts": "2025-08-11 20:00:00",
+          "raw_rain_mm": 49.3,
+          "raw_precip_mm": 49.3,
+          "clipped_to_mm": 35.0,
+          "role": "val"
+        },
+        {
+          "served_time_bucket": "2025-08-18 21:00:00",
+          "weather_obs_max_ts": "2025-08-18 20:00:00",
+          "raw_rain_mm": 131.0,
+          "raw_precip_mm": 131.0,
+          "clipped_to_mm": 35.0,
+          "role": "cal_fit"
+        },
+        {
+          "served_time_bucket": "2025-08-19 03:00:00",
+          "weather_obs_max_ts": "2025-08-19 02:00:00",
+          "raw_rain_mm": 59.4,
+          "raw_precip_mm": 59.4,
+          "clipped_to_mm": 35.0,
+          "role": "cal_fit"
+        }
+      ],
+      "xgb_best_iteration": 94,
+      "dl_best_epoch": 9,
+      "dl_epochs_run": 15,
+      "timings_sec": {
+        "hist": 0.04,
+        "lr": 1.07,
+        "rf": 31.24,
+        "xgb": 1.8,
+        "dl": 474.09
+      },
+      "fold_wall_sec": 513.7
+    }
+  ]
+}

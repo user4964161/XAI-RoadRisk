@@ -60,17 +60,21 @@ sequence:
   spatial_patch: 3
 
 features:
+  # Static road geometry & location (F-05 corrected taxonomy)
   permanent:
     - road_density
     - intersection_count
     - traffic_signal_count
     - avg_speed_limit
     - major_road_ratio
-    - hist_cell_crash_rate
-    - hist_cell_hour_rate
     - cell_lat_norm
     - cell_lon_norm
     - is_arterial_hub
+  # Training-only historical / dynamic hour priors (distinct from static geometry)
+  spatiotemporal_priors:
+    - hist_cell_crash_rate
+    - hist_cell_hour_rate
+  # Dynamic weather, time & strictly shifted recent crash context
   temporary:
     - rain_mm
     - snowfall_cm

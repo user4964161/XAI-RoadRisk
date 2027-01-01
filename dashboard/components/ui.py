@@ -228,12 +228,18 @@ def load_dashboard_bundle() -> Dict[str, Any]:
         out["thresholds"] = json.loads((metrics / "thresholds.json").read_text(encoding="utf-8"))
     if (metrics / "xai_validation.json").exists():
         out["xai_validation"] = json.loads((metrics / "xai_validation.json").read_text(encoding="utf-8"))
+    if (metrics / "uncertainty_evaluation.json").exists():
+        out["uncertainty_eval"] = json.loads((metrics / "uncertainty_evaluation.json").read_text(encoding="utf-8"))
     if (shap_d / "shap_global_importance.csv").exists():
         out["shap_global"] = pd.read_csv(shap_d / "shap_global_importance.csv")
     if (shap_d / "ig_global_importance.csv").exists():
         out["ig_global"] = pd.read_csv(shap_d / "ig_global_importance.csv")
     if (shap_d / "ig_temporal_mean_abs.npy").exists():
         out["ig_temporal"] = np.load(shap_d / "ig_temporal_mean_abs.npy")
+    if (shap_d / "ig_spatial_channels.csv").exists():
+        out["ig_spatial_channels"] = pd.read_csv(shap_d / "ig_spatial_channels.csv")
+    if (shap_d / "ig_spatial_mean_abs.npy").exists():
+        out["ig_spatial_mean_abs"] = np.load(shap_d / "ig_spatial_mean_abs.npy")
     if (shap_d / "shap_sample_bundle.npz").exists():
         out["shap_bundle_path"] = str(shap_d / "shap_sample_bundle.npz")
     return out

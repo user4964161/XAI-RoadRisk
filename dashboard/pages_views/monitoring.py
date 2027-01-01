@@ -106,12 +106,13 @@ def render_overview_page(bundle: Dict[str, Any], theme: str) -> None:
         top_tbl = (
             snap.merge(cell_meta[["cell_id", "road_name"]], on="cell_id", how="left")
             .sort_values("dl_risk_score", ascending=False)
-            .head(8)[["road_name", "cell_id", "dl_risk_score", "risk_level", "risk_delta", "confidence_level"]]
+            .head(8)[["road_name", "cell_id", "dl_risk_score", "risk_level", "risk_delta", "mc_std", "data_coverage"]]
             .copy()
         )
-        top_tbl.columns = ["Road Corridor", "Sector", "Risk Score", "Level", "Δ 3h", "Confidence"]
+        top_tbl.columns = ["Road Corridor", "Sector", "Risk Score", "Level", "Δ 3h", "MC σ", "History"]
         top_tbl["Risk Score"] = top_tbl["Risk Score"].map(lambda x: f"{x:.1%}")
         top_tbl["Δ 3h"] = top_tbl["Δ 3h"].map(lambda x: f"{x:+.1%}")
+        top_tbl["MC σ"] = top_tbl["MC σ"].map(lambda x: f"{x:.4f}")
         st.dataframe(top_tbl, hide_index=True, width="stretch", height=235)
 
     # Network-wide risk trend over the entire test window
@@ -182,11 +183,11 @@ def render_live_monitoring_page(bundle: Dict[str, Any], theme: str) -> None:
 
     st.info(
         f"**Window: {sel_ts.strftime('%a, %Y-%m-%d %H:%M')}**  |  "
-        f"Temp: **{env_row['temperature_c']:.1f}°C**  •  "
-        f"Rain: **{env_row['rain_mm']:.2f} mm**  •  "
-        f"Snow: **{env_row['snowfall_cm']:.2f} cm**  •  "
-        f"Visibility: **{env_row['visibility_m']:.0f} m**  •  "
-        f"Wind: **{env_row['wind_speed_kmh']:.1f} km/h**  •  "
+        f"Temp (prev 3h): **{env_row['temperature_c']:.1f}°C**  •  "
+        f"Rain (prev 3h): **{env_row['rain_mm']:.2f} mm**  •  "
+        f"Snow (prev 3h): **{env_row['snowfall_cm']:.2f} cm**  •  "
+        f"Visibility (prev 3h): **{env_row['visibility_m']:.0f} m**  •  "
+        f"Wind (prev 3h): **{env_row['wind_speed_kmh']:.1f} km/h**  •  "
         f"{'Night / Dark' if env_row['is_dark'] >= 0.5 else 'Daylight'}"
     )
 
@@ -222,7 +223,7 @@ def render_live_monitoring_page(bundle: Dict[str, Any], theme: str) -> None:
                             <span style="font-size:0.84rem;">
                             Risk: <b>{sr['prev_risk_score']:.1%} → {sr['dl_risk_score']:.1%}</b>
                             (<b>{sr['risk_delta']:+.1%}</b>, {sr['risk_ratio']:.2f}×) •
-                            Confidence: <b>{sr['confidence_level']}</b>
+                            MC σ: <b>{sr['mc_std']:.4f}</b> • History: <b>{sr['data_coverage']}</b>
                             </span>
                         </div>
                         """,
@@ -266,18 +267,33 @@ def render_live_monitoring_page(bundle: Dict[str, Any], theme: str) -> None:
                     st.warning("OSMnx road graph not available or no connected path found between selected sectors.")
                 else:
                     r1, r2 = st.columns(2)
+                    fast_risk_txt = f"{res['fastest']['avg_risk']:.1%}" if res["fastest"]["avg_risk"] is not None else "N/A (no coverage)"
                     with r1:
                         render_kpi_card(
                             "Fastest Route (Orange)",
                             f"{res['fastest']['travel_min']:.1f} min",
-                            f"{res['fastest']['distance_km']:.2f} km • Avg Risk: {res['fastest']['avg_risk']:.1%}",
+                            f"{res['fastest']['distance_km']:.2f} km • Avg Risk: {fast_risk_txt}",
                         )
                     with r2:
-                        diff_r = res["safest"]["avg_risk"] - res["fastest"]["avg_risk"]
-                        diff_t = res["safest"]["travel_min"] - res["fastest"]["travel_min"]
-                        render_kpi_card(
-                            "Risk-Aware Route (Green)",
-                            f"{res['safest']['travel_min']:.1f} min ({diff_t:+.1f})",
-                            f"{res['safest']['distance_km']:.2f} km • Avg Risk: {res['safest']['avg_risk']:.1%} ({diff_r:+.1%})",
-                        )
+                        if res["safest"] is not None and res["fastest"]["avg_risk"] is not None:
+                            diff_r = res["safest"]["avg_risk"] - res["fastest"]["avg_risk"]
+                            diff_t = res["safest"]["travel_min"] - res["fastest"]["travel_min"]
+                            render_kpi_card(
+                                "Risk-Aware Route (Green)",
+                                f"{res['safest']['travel_min']:.1f} min ({diff_t:+.1f})",
+                                f"{res['safest']['distance_km']:.2f} km • Avg Risk: {res['safest']['avg_risk']:.1%} ({diff_r:+.1%})",
+                            )
+                        else:
+                            render_kpi_card(
+                                "Risk-Aware Route",
+                                "Unavailable",
+                                "Timestamp outside prediction coverage (zero risk not assumed)",
+                            )
                     st_folium(build_route_comparison_map(res, theme=theme), width=None, height=430, returned_objects=[])
+                    if res.get("warnings"):
+                        for w in res["warnings"]:
+                            st.caption(f"⚠️ {w}")
+                    st.caption(
+                        f"OSM speed coverage: {res['total_edges'] - res['fallback_speed_edges']:,}/{res['total_edges']:,} edges explicit maxspeed "
+                        f"({res['fallback_speed_edges']:,} highway-class fallback)."
+                    )

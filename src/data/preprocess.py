@@ -86,22 +86,12 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     crashes = _assign_grid_cells(crashes, bbox, lat_step, lon_step)
     crashes["time_bucket"] = crashes["crash_date"].dt.floor(f"{bucket_h}h")
 
-    # Keep active arterial grid cells inside bbox
-    max_r = int(np.floor((bbox["lat_max"] - bbox["lat_min"]) / lat_step))
-    max_c = int(np.floor((bbox["lon_max"] - bbox["lon_min"]) / lon_step))
-    crashes = crashes[crashes["grid_r"].between(0, max_r) & crashes["grid_c"].between(0, max_c)].copy()
-
-    cell_counts = crashes.groupby("cell_id").size()
-    active_cells = sorted(cell_counts[cell_counts >= min_crashes].index.tolist())
-    crashes = crashes[crashes["cell_id"].isin(active_cells)].copy()
-    LOGGER.info("Selected %d active grid cells (>=%d crashes each), %d crashes retained", len(active_cells), min_crashes, len(crashes))
-
-    # Build dense regular time axis across the entire study period
+    # Build dense regular time axis across the entire study period (depends only on config dates)
     t_min = pd.to_datetime(data_cfg["start_date"]).floor(f"{bucket_h}h")
     t_max = (pd.to_datetime(data_cfg["end_date"]) + pd.Timedelta(hours=23)).floor(f"{bucket_h}h")
     all_times = pd.date_range(t_min, t_max, freq=f"{bucket_h}h")
 
-    # Define strict chronological split cutoffs
+    # Define strict chronological split cutoffs BEFORE any crash-based filtering or metadata computation
     n_times = len(all_times)
     train_end_idx = int(n_times * float(cfg["split"]["train_frac"]))
     val_end_idx = int(n_times * (float(cfg["split"]["train_frac"]) + float(cfg["split"]["val_frac"])))
@@ -112,6 +102,19 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
 
     LOGGER.info("Chronological split: Train <= %s | Val %s..%s | Test >= %s", train_end_ts, val_start_ts, val_end_ts, test_start_ts)
 
+    # Keep crashes inside configured bounding box
+    max_r = int(np.floor((bbox["lat_max"] - bbox["lat_min"]) / lat_step))
+    max_c = int(np.floor((bbox["lon_max"] - bbox["lon_min"]) / lon_step))
+    crashes = crashes[crashes["grid_r"].between(0, max_r) & crashes["grid_c"].between(0, max_c)].copy()
+
+    # F-06 FIX: Derive active cells EXCLUSIVELY from training-period crashes (zero val/test influence!)
+    train_crashes = crashes[crashes["time_bucket"] <= train_end_ts].copy()
+    train_cell_counts = train_crashes.groupby("cell_id").size()
+    active_cells = sorted(train_cell_counts[train_cell_counts >= min_crashes].index.tolist())
+    crashes = crashes[crashes["cell_id"].isin(active_cells)].copy()
+    train_crashes = train_crashes[train_crashes["cell_id"].isin(active_cells)].copy()
+    LOGGER.info("F-06 train-only cell selection: %d active grid cells (>=%d TRAIN crashes each), %d total crashes retained", len(active_cells), min_crashes, len(crashes))
+
     # Aggregate crash counts & speed limit per (cell, time_bucket)
     bucket_counts = (
         crashes.groupby(["cell_id", "time_bucket"])
@@ -120,12 +123,13 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
         .reset_index()
     )
 
-    # Aggregate weather to 3-hour buckets
+    # Aggregate weather to 3-hour buckets, recording latest observation timestamp inside each bucket
     weather = weather.copy()
-    weather["time_bucket"] = weather["timestamp"].dt.floor(f"{bucket_h}h")
+    weather["obs_bucket"] = weather["timestamp"].dt.floor(f"{bucket_h}h")
     weather_agg = (
-        weather.groupby("time_bucket")
+        weather.groupby("obs_bucket")
         .agg(
+            weather_obs_max_ts=("timestamp", "max"),
             temperature_c=("temperature_c", "mean"),
             rain_mm=("rain_mm", "sum"),
             precipitation_mm=("precipitation_mm", "sum"),
@@ -138,6 +142,10 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
         )
         .reset_index()
     )
+    # F-01 FIX: Lag observed weather forward by one full 3-hour bucket so target bucket `t`
+    # ONLY sees weather strictly observed BEFORE `t` (weather_obs_max_ts < time_bucket).
+    weather_agg["time_bucket"] = weather_agg["obs_bucket"] + pd.Timedelta(hours=bucket_h)
+    weather_agg = weather_agg.drop(columns=["obs_bucket"])
 
     # Create full dense panel
     idx = pd.MultiIndex.from_product([active_cells, all_times], names=["cell_id", "time_bucket"])
@@ -155,18 +163,18 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     panel["cell_lat_norm"] = (panel["lat_center"] - bbox["lat_min"]) / max(bbox["lat_max"] - bbox["lat_min"], 1e-6)
     panel["cell_lon_norm"] = (panel["lon_center"] - bbox["lon_min"]) / max(bbox["lon_max"] - bbox["lon_min"], 1e-6)
 
-    # Build cell metadata table (for maps, dashboard labels, and What-If)
+    # F-06 FIX: Build cell metadata fallback speed, road names, and summary totals strictly from TRAIN crashes only!
     cell_speed = (
-        crashes[crashes["posted_speed_limit"].between(5, 75)]
+        train_crashes[train_crashes["posted_speed_limit"].between(5, 75)]
         .groupby("cell_id")["posted_speed_limit"]
         .mean()
         .mul(1.60934)  # mph -> km/h
         .rename("crash_avg_speed_kmh")
     )
-    cell_names = crashes.groupby("cell_id")["street_name"].apply(lambda s: _derive_cell_name(s, 0, 0)).rename("road_name")
-    cell_totals = crashes.groupby("cell_id").size().rename("total_crashes")
-    cell_injuries = crashes.groupby("cell_id")["injuries_total"].sum(min_count=1).fillna(0).rename("total_injuries_reported")
-    cell_fatal = crashes.groupby("cell_id")["injuries_fatal"].sum(min_count=1).fillna(0).rename("total_fatal_reported")
+    cell_names = train_crashes.groupby("cell_id")["street_name"].apply(lambda s: _derive_cell_name(s, 0, 0)).rename("road_name")
+    cell_totals = train_crashes.groupby("cell_id").size().rename("total_crashes")
+    cell_injuries = train_crashes.groupby("cell_id")["injuries_total"].sum(min_count=1).fillna(0).rename("total_injuries_reported")
+    cell_fatal = train_crashes.groupby("cell_id")["injuries_fatal"].sum(min_count=1).fillna(0).rename("total_fatal_reported")
 
     cell_meta = (
         pd.DataFrame({"cell_id": active_cells})
@@ -213,10 +221,13 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     panel = panel.merge(train_cell_hour_rate, on=["cell_id", "hour"], how="left")
     panel["hist_cell_hour_rate"] = panel["hist_cell_hour_rate"].fillna(panel["hist_cell_crash_rate"])
 
-    # Merge weather (temporary environmental conditions)
+    # Merge strictly lagged weather (observed in [t-3h, t); zero same-window leakage!)
     panel = panel.merge(weather_agg, on="time_bucket", how="left")
-    for wcol in ["temperature_c", "rain_mm", "precipitation_mm", "snowfall_cm", "visibility_m", "wind_speed_kmh", "humidity_pct", "cloud_cover_pct", "weather_code"]:
-        panel[wcol] = panel[wcol].ffill().bfill().fillna(0.0)
+    weather_cols = ["temperature_c", "rain_mm", "precipitation_mm", "snowfall_cm", "visibility_m", "wind_speed_kmh", "humidity_pct", "cloud_cover_pct", "weather_code"]
+    # Use forward-fill ONLY (never backward-fill future weather into past rows!)
+    panel["weather_obs_max_ts"] = panel["weather_obs_max_ts"].ffill()
+    for wcol in weather_cols:
+        panel[wcol] = panel[wcol].ffill()
     # Cap rare convective NWP model spikes so scaling & neural gradients stay well-calibrated
     panel["rain_mm"] = panel["rain_mm"].clip(lower=0.0, upper=35.0)
     panel["precipitation_mm"] = panel["precipitation_mm"].clip(lower=0.0, upper=35.0)
@@ -283,9 +294,24 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     panel["neighbor_lag_crash_1"] = panel["neighbor_lag_crash_1"].fillna(0.0)
     panel["neighbor_rolling_4"] = panel["neighbor_rolling_4"].fillna(0.0)
 
-    # Drop warm-up period (first seq_len time buckets) so every row has valid lag history
+    # Drop warm-up period (first seq_len time buckets) so every row has valid lag history AND valid lagged weather
     warmup_cutoff = all_times[int(cfg["sequence"]["seq_len"])]
     panel = panel[panel["time_bucket"] >= warmup_cutoff].sort_values(["time_bucket", "cell_id"]).reset_index(drop=True)
+
+    # F-01 strict causal weather verification: every prediction row must use weather observed strictly BEFORE `time_bucket`
+    if panel["weather_obs_max_ts"].isna().any():
+        raise RuntimeError("F-01 check FAILED: missing lagged weather observation timestamp after warmup drop.")
+    if not bool((panel["weather_obs_max_ts"] < panel["time_bucket"]).all()):
+        bad_cnt = int((panel["weather_obs_max_ts"] >= panel["time_bucket"]).sum())
+        raise RuntimeError(f"F-01 check FAILED: {bad_cnt} rows have weather_obs_max_ts >= time_bucket.")
+    LOGGER.info("F-01 weather causality PASSED: 100%% of rows have weather_obs_max_ts < time_bucket.")
+
+    # Save training-only (cell_id, hour) historical prior lookup table for F-02 What-If consistency
+    cell_hour_priors = (
+        train_cell_hour_rate.reset_index()
+        .rename(columns={"hist_cell_hour_rate": "hist_cell_hour_rate"})
+    )
+    cell_hour_priors.to_parquet(proc_dir / "cell_hour_priors.parquet", index=False)
 
     # Assign explicit split label
     panel["split"] = np.where(
@@ -295,8 +321,9 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     )
 
     perm_features: List[str] = list(cfg["features"]["permanent"])
+    prior_features: List[str] = list(cfg["features"].get("spatiotemporal_priors", []))
     temp_features: List[str] = list(cfg["features"]["temporary"])
-    feature_cols: List[str] = perm_features + temp_features
+    feature_cols: List[str] = perm_features + prior_features + temp_features
 
     # Strict leakage & integrity audits
     leak_report = audit_no_leakage(
@@ -318,7 +345,16 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     scaler = StandardScaler()
     train_idx = panel["split"] == "train"
     scaler.fit(panel.loc[train_idx, feature_cols].to_numpy(dtype=np.float32))
-    joblib.dump({"scaler": scaler, "feature_cols": feature_cols, "perm_features": perm_features, "temp_features": temp_features}, models_dir / "scaler.joblib")
+    joblib.dump(
+        {
+            "scaler": scaler,
+            "feature_cols": feature_cols,
+            "perm_features": perm_features,
+            "prior_features": prior_features,
+            "temp_features": temp_features,
+        },
+        models_dir / "scaler.joblib",
+    )
 
     # Save processed outputs
     panel_path = proc_dir / "panel_dataset.parquet"
@@ -344,11 +380,17 @@ def build_dataset(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
         "global_train_rate": global_train_rate,
         "num_features": len(feature_cols),
         "permanent_features": perm_features,
+        "spatiotemporal_prior_features": prior_features,
         "temporary_features": temp_features,
+        "cell_selection_train_only": True,
+        "speed_fallback_train_only": True,
         "grid_bbox": bbox,
         "grid_lat_step": lat_step,
         "grid_lon_step": lon_step,
+        "weather_lag_buckets": 1,
+        "weather_strictly_past": True,
         "leakage_audit_passed": True,
+        "seq_len_note": f"Sequence models skip the first {int(cfg['sequence']['seq_len']) - 1} timestamps per cell inside the train split.",
     }
     with open(proc_dir / "dataset_summary.json", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=2)

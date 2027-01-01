@@ -68,7 +68,8 @@ def build_risk_folium_map(
         color = RISK_COLORS.get(level, "#38BDF8")
         score = float(row.get("dl_risk_score", 0.0))
         is_surge = bool(row.get("is_surge", False))
-        conf = str(row.get("confidence_level", "MEDIUM"))
+        coverage = str(row.get("data_coverage", "ADEQUATE"))
+        mc_std = float(row.get("mc_std", 0.0))
         lat, lon = float(row["lat_center"]), float(row["lon_center"])
         bounds = [
             [lat - lat_step / 2.0, lon - lon_step / 2.0],
@@ -83,7 +84,8 @@ def build_risk_folium_map(
             f"Sector ID: <code>{cid}</code><br>"
             f"Risk Level: <b style='color:{color}'>{level}</b> ({score:.1%})<br>"
             f"Delta vs Prev 3h: <b>{float(row.get('risk_delta', 0)):+.1%}</b><br>"
-            f"Confidence: <b>{conf}</b> (MC σ={float(row.get('mc_std', 0)):.3f})<br>"
+            f"History Coverage: <b>{coverage}</b><br>"
+            f"MC Dispersion (σ, uncalibrated): <b>{mc_std:.4f}</b><br>"
             f"Surge Alert: <b>{'YES' if is_surge else 'No'}</b><br>"
             f"Historical Crashes: {int(row.get('total_crashes', 0))}<br>"
             f"Intersections: {int(row.get('intersection_count', 0))}"
@@ -118,13 +120,14 @@ def build_risk_folium_map(
 def build_route_comparison_map(route_res: Dict[str, Any], theme: str = "Dark") -> folium.Map:
     """Plot fastest vs risk-aware route on OpenStreetMap road network."""
     fast_coords = route_res["fastest"]["coords"]
-    safe_coords = route_res["safest"]["coords"]
+    safest = route_res.get("safest")
     mid = fast_coords[len(fast_coords) // 2]
     tiles = "OpenStreetMap"
     m = folium.Map(location=mid, zoom_start=13, tiles=tiles)
 
     folium.PolyLine(fast_coords, color="#F97316", weight=5, opacity=0.85, tooltip="Fastest Route").add_to(m)
-    folium.PolyLine(safe_coords, color="#10B981", weight=5, opacity=0.88, dash_array="6,6", tooltip="Risk-Aware Safer Route").add_to(m)
+    if safest is not None:
+        folium.PolyLine(safest["coords"], color="#10B981", weight=5, opacity=0.88, dash_array="6,6", tooltip="Risk-Aware Safer Route").add_to(m)
     folium.Marker(fast_coords[0], tooltip=f"Origin: {route_res['origin_name']}", icon=folium.Icon(color="blue", icon="play")).add_to(m)
     folium.Marker(fast_coords[-1], tooltip=f"Destination: {route_res['dest_name']}", icon=folium.Icon(color="green", icon="flag")).add_to(m)
     return m
@@ -154,12 +157,24 @@ def plot_contribution_bar(
     return _transparent_layout(fig, theme, height=max(320, 28 * top_n + 80))
 
 
-def plot_perm_vs_temp_bar(decomp: Dict[str, float], title: str = "Permanent vs Temporary Risk Share", theme: str = "Dark") -> go.Figure:
+def plot_perm_vs_temp_bar(
+    decomp: Dict[str, Any],
+    title: str = "Associational Attribution Share (Non-Causal)",
+    theme: str = "Dark",
+) -> go.Figure:
     fig = go.Figure()
-    fig.add_trace(go.Bar(y=["Risk Share"], x=[decomp["permanent_pct"]], name="Permanent (Road & History)", orientation="h", marker_color="#6366F1", text=[f"{decomp['permanent_pct']:.1f}%"], textposition="inside"))
-    fig.add_trace(go.Bar(y=["Risk Share"], x=[decomp["temporary_pct"]], name="Temporary (Weather, Time & Recent)", orientation="h", marker_color="#0EA5E9", text=[f"{decomp['temporary_pct']:.1f}%"], textposition="inside"))
-    fig.update_layout(barmode="stack", title=title, xaxis_title="Share of Total Absolute Attribution (%)", xaxis_range=[0, 100])
-    return _transparent_layout(fig, theme, height=185)
+    if "spatiotemporal_prior_pct" in decomp:
+        perm_p = float(decomp["permanent_pct"])
+        prior_p = float(decomp["spatiotemporal_prior_pct"])
+        temp_p = float(decomp["temporary_pct"])
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[perm_p], name="Permanent (Static Road & Loc.)", orientation="h", marker_color="#6366F1", text=[f"{perm_p:.1f}%"], textposition="inside"))
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[prior_p], name="Spatio-Temporal Priors (Hist/Hour)", orientation="h", marker_color="#A855F7", text=[f"{prior_p:.1f}%"], textposition="inside"))
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[temp_p], name="Temporary (Weather, Time & Recent)", orientation="h", marker_color="#0EA5E9", text=[f"{temp_p:.1f}%"], textposition="inside"))
+    else:
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[decomp["permanent_pct"]], name="Permanent (Road & History)", orientation="h", marker_color="#6366F1", text=[f"{decomp['permanent_pct']:.1f}%"], textposition="inside"))
+        fig.add_trace(go.Bar(y=["Attribution Share"], x=[decomp["temporary_pct"]], name="Temporary (Weather, Time & Recent)", orientation="h", marker_color="#0EA5E9", text=[f"{decomp['temporary_pct']:.1f}%"], textposition="inside"))
+    fig.update_layout(barmode="stack", title=title, xaxis_title="Share of Total |Attribution| (%, Associational — Not Causal)", xaxis_range=[0, 100])
+    return _transparent_layout(fig, theme, height=195)
 
 
 def plot_attention_weights(weights: List[float], seq_len: int, theme: str = "Dark") -> go.Figure:

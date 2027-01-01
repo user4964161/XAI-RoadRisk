@@ -39,19 +39,54 @@ from src.models.baselines import (
     build_xgboost,
 )
 from src.models.cnn_lstm_attn import SpatioTemporalCNNLSTMAttention
-from src.models.metrics import compute_classification_metrics, compute_pr_curve_points, find_best_f1_threshold
+from src.models.metrics import (
+    compute_classification_metrics,
+    compute_pr_curve_points,
+    evaluate_uncertainty_metric,
+    find_best_f1_threshold,
+)
 from src.utils.config import get_device, load_config, resolve_path
 from src.utils.logger import get_logger
 
 LOGGER = get_logger(__name__)
 
 
-def set_seed(seed: int = 42) -> None:
+def set_seed(seed: int = 42, deterministic: bool = True) -> None:
+    """Seed Python, NumPy, and PyTorch RNGs and configure deterministic cuDNN where supported (F-12)."""
+    import os
+
+    os.environ["PYTHONHASHSEED"] = str(seed)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    if deterministic:
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        try:
+            torch.use_deterministic_algorithms(True, warn_only=True)
+        except Exception:
+            pass
+
+
+def _seed_worker(worker_id: int) -> None:
+    worker_seed = torch.initial_seed() % (2 ** 32)
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+
+def _make_seeded_loader(dataset: TensorDataset, batch_size: int, shuffle: bool, seed: int = 42) -> DataLoader:
+    gen = torch.Generator()
+    gen.manual_seed(int(seed))
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=shuffle,
+        drop_last=False,
+        generator=gen if shuffle else None,
+        worker_init_fn=_seed_worker,
+    )
 
 
 def _train_torch_model(
@@ -66,6 +101,7 @@ def _train_torch_model(
     device: str,
     max_epochs: int | None = None,
     use_spatial: bool = True,
+    seed: int = 42,
 ) -> Tuple[SpatioTemporalCNNLSTMAttention, Dict[str, List[float]], float]:
     """Train PyTorch model with weighted BCE loss, AdamW, cosine LR, and validation PR-AUC early stopping."""
     model = model.to(device)
@@ -86,14 +122,14 @@ def _train_torch_model(
         torch.from_numpy(X_sp_tr),
         torch.from_numpy(y_tr),
     )
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
+    train_loader = _make_seeded_loader(train_ds, batch_size=batch_size, shuffle=True, seed=seed)
 
     val_ds = TensorDataset(
         torch.from_numpy(X_seq_va),
         torch.from_numpy(X_sp_va),
         torch.from_numpy(y_va),
     )
-    val_loader = DataLoader(val_ds, batch_size=batch_size * 2, shuffle=False)
+    val_loader = _make_seeded_loader(val_ds, batch_size=batch_size * 2, shuffle=False, seed=seed)
 
     from sklearn.metrics import average_precision_score
 
@@ -176,7 +212,7 @@ def _predict_torch_batched(
     """Batched inference supporting deterministic or MC Dropout uncertainty estimation."""
     model.eval()
     n = len(X_seq)
-    means, stds, attns = [], [], []
+    means, stds, l_stds, entropies, mis, attns = [], [], [], [], [], []
     for i in range(0, n, batch_size):
         bx = torch.from_numpy(X_seq[i : i + batch_size]).to(device)
         bsp = torch.from_numpy(X_sp[i : i + batch_size]).to(device) if use_spatial else None
@@ -184,17 +220,27 @@ def _predict_torch_batched(
             out = model.predict_proba_mc(bx, bsp, n_samples=mc_samples)
             means.append(out["mean_prob"])
             stds.append(out["std_prob"])
+            l_stds.append(out["std_logit"])
+            entropies.append(out["pred_entropy"])
+            mis.append(out["mutual_info"])
             attns.append(out["attention_weights"])
         else:
             with torch.no_grad():
                 logits, aw = model(bx, bsp, return_attention=True)
                 p = torch.sigmoid(logits).cpu().numpy().astype(np.float32)
             means.append(p)
-            stds.append(np.zeros_like(p))
+            zeros = np.zeros_like(p)
+            stds.append(zeros)
+            l_stds.append(zeros)
+            entropies.append(zeros)
+            mis.append(zeros)
             attns.append(aw.cpu().numpy().astype(np.float32))
     return {
         "mean_prob": np.concatenate(means),
         "std_prob": np.concatenate(stds),
+        "std_logit": np.concatenate(l_stds),
+        "pred_entropy": np.concatenate(entropies),
+        "mutual_info": np.concatenate(mis),
         "attention_weights": np.concatenate(attns),
     }
 
@@ -253,11 +299,40 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
     val_preds: Dict[str, np.ndarray] = {}
     test_preds: Dict[str, np.ndarray] = {}
 
-    def _record_model(name: str, val_p: np.ndarray, test_p: np.ndarray, extra: Dict[str, Any] | None = None) -> None:
+    def _record_model(
+        name: str,
+        val_p: np.ndarray,
+        test_p: np.ndarray,
+        extra: Dict[str, Any] | None = None,
+        save_calibrator_path: Any = None,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        # F-08: Validation-only Platt calibration for EVERY model so Brier & ECE are apples-to-apples!
+        val_cal_m, test_cal_m, cal_m = _calibrate_probs_platt(val_p, tensors.y[va_mask], test_p)
+        if save_calibrator_path is not None:
+            joblib.dump(cal_m, save_calibrator_path)
+
+        # Discrimination & threshold metrics (val-only threshold selection on raw probabilities)
         thresh = find_best_f1_threshold(tensors.y[va_mask], val_p)
         m_val = compute_classification_metrics(tensors.y[va_mask], val_p, threshold=thresh)
         m_test = compute_classification_metrics(tensors.y[te_mask], test_p, threshold=thresh)
-        rec = {"model": name, "val_pr_auc": m_val["pr_auc"], "val_roc_auc": m_val["roc_auc"], **m_test}
+
+        # Fair calibrated metrics (val-only Platt scaling; val-only threshold on calibrated probabilities)
+        cal_thresh = find_best_f1_threshold(tensors.y[va_mask], val_cal_m)
+        m_test_cal = compute_classification_metrics(tensors.y[te_mask], test_cal_m, threshold=cal_thresh)
+
+        rec = {
+            "model": name,
+            "val_pr_auc": m_val["pr_auc"],
+            "val_roc_auc": m_val["roc_auc"],
+            **m_test,
+            "brier_raw": m_test["brier_score"],
+            "ece_raw": m_test["ece"],
+            "mean_pred_raw": m_test["mean_pred"],
+            "brier_cal": m_test_cal["brier_score"],
+            "ece_cal": m_test_cal["ece"],
+            "mean_pred_cal": m_test_cal["mean_pred"],
+            "cal_threshold": m_test_cal["threshold"],
+        }
         if extra:
             rec.update(extra)
         all_metrics.append(rec)
@@ -266,9 +341,11 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
         val_preds[name] = val_p.astype(np.float32)
         test_preds[name] = test_p.astype(np.float32)
         LOGGER.info(
-            "[%s] TEST | PR-AUC=%.4f | ROC-AUC=%.4f | F1=%.4f | Prec=%.4f | Rec=%.4f | FAR=%.4f | Brier=%.4f",
-            name, m_test["pr_auc"], m_test["roc_auc"], m_test["f1"], m_test["precision"], m_test["recall"], m_test["false_alarm_rate"], m_test["brier_score"],
+            "[%s] TEST | PR-AUC=%.4f | ROC-AUC=%.4f | F1=%.4f | Prec=%.4f | Rec=%.4f | FAR=%.4f | Brier(raw/cal)=%.4f/%.4f | ECE(raw/cal)=%.4f/%.4f",
+            name, m_test["pr_auc"], m_test["roc_auc"], m_test["f1"], m_test["precision"], m_test["recall"],
+            m_test["false_alarm_rate"], m_test["brier_score"], m_test_cal["brier_score"], m_test["ece"], m_test_cal["ece"],
         )
+        return val_cal_m, test_cal_m
 
     # 1. Historical Accident Frequency Baseline
     LOGGER.info("Training 1/5: Historical Accident Frequency Baseline...")
@@ -338,6 +415,7 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
         tensors.X_seq[va_mask], tensors.X_spatial[va_mask], tensors.y[va_mask],
         cfg_dl,
         device=device,
+        seed=seed,
     )
 
     # Save checkpoint with architecture hyperparameters
@@ -367,15 +445,13 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
     va_dl_out = _predict_torch_batched(dl_model, tensors.X_seq[va_mask], tensors.X_spatial[va_mask], device=device, mc_samples=mc_n)
     te_dl_out = _predict_torch_batched(dl_model, tensors.X_seq[te_mask], tensors.X_spatial[te_mask], device=device, mc_samples=mc_n)
 
-    # Also compute calibrated risk score via validation-only Platt scaling (preserves PR-AUC & ranking!)
-    va_cal, te_cal, cal_obj = _calibrate_probs_platt(va_dl_out["mean_prob"], tensors.y[va_mask], te_dl_out["mean_prob"])
-    joblib.dump(cal_obj, models_dir / "dl_calibrator.joblib")
-
-    _record_model(
+    # Calibrate & record DL model (saves dl_calibrator.joblib via validation-only Platt scaling)
+    va_cal, te_cal = _record_model(
         "CNN-LSTM-Attention",
         va_dl_out["mean_prob"],
         te_dl_out["mean_prob"],
         extra={"mean_mc_std": round(float(te_dl_out["std_prob"].mean()), 5)},
+        save_calibrator_path=models_dir / "dl_calibrator.joblib",
     )
 
     # Save training history
@@ -387,6 +463,55 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
     te_probs_cal = te_cal
     te_probs_raw = te_dl_out["mean_prob"]
     te_std = te_dl_out["std_prob"]
+    te_logit_std = te_dl_out["std_logit"]
+    te_entropy = te_dl_out["pred_entropy"]
+    te_mi = te_dl_out["mutual_info"]
+    te_y = tensors.y[te_mask].astype(int)
+
+    # F-03: Rigorous evaluation of ALL MC Dropout uncertainty signals vs. simple aleatoric baseline p*(1-p)
+    aleatoric_var = te_probs_cal * (1.0 - te_probs_cal)
+    dl_cal_thr = find_best_f1_threshold(tensors.y[va_mask], va_cal)
+    unc_eval = {
+        "calibrated_brier": round(float(np.mean((te_y - te_probs_cal) ** 2)), 5),
+        "raw_brier": round(float(np.mean((te_y - te_probs_raw) ** 2)), 5),
+        "dl_cal_val_threshold": round(float(dl_cal_thr), 4),
+        "metrics": {
+            "mc_std_prob": evaluate_uncertainty_metric(te_y, te_probs_cal, te_std, cls_threshold=dl_cal_thr),
+            "mc_std_logit": evaluate_uncertainty_metric(te_y, te_probs_cal, te_logit_std, cls_threshold=dl_cal_thr),
+            "mc_mutual_info": evaluate_uncertainty_metric(te_y, te_probs_cal, te_mi, cls_threshold=dl_cal_thr),
+            "mc_pred_entropy": evaluate_uncertainty_metric(te_y, te_probs_cal, te_entropy, cls_threshold=dl_cal_thr),
+            "baseline_aleatoric_p1mp": evaluate_uncertainty_metric(te_y, te_probs_cal, aleatoric_var, cls_threshold=dl_cal_thr),
+        },
+    }
+    # Determine empirically whether ANY pure epistemic MC Dropout signal meaningfully tracks error
+    best_epistemic_name = max(
+        ["mc_std_prob", "mc_std_logit", "mc_mutual_info"],
+        key=lambda k: unc_eval["metrics"][k]["auroc_high_sq_err"],
+    )
+    best_epi = unc_eval["metrics"][best_epistemic_name]
+    base_ale = unc_eval["metrics"]["baseline_aleatoric_p1mp"]
+    epistemic_reliable = bool(
+        best_epi["spearman_sq_err"] > 0.15
+        and best_epi["auroc_high_sq_err"] >= 0.60
+        and best_epi["aurc_brier"] < unc_eval["calibrated_brier"]
+    )
+    unc_eval["best_epistemic_signal"] = best_epistemic_name
+    unc_eval["epistemic_reliable_for_confidence_labels"] = epistemic_reliable
+    unc_eval["interpretation_note"] = (
+        "MC Dropout epistemic dispersion passed empirical error-correlation checks."
+        if epistemic_reliable
+        else (
+            f"No MC Dropout epistemic signal reliably predicts calibrated error better than aleatoric baseline "
+            f"(best={best_epistemic_name}: spearman_sq_err={best_epi['spearman_sq_err']}, "
+            f"auroc_high_sq_err={best_epi['auroc_high_sq_err']}, aurc={best_epi['aurc_brier']} vs "
+            f"aleatoric baseline aurc={base_ale['aurc_brier']}). "
+            "UI presents raw MC dispersion & data-history coverage instead of HIGH/MEDIUM/LOW confidence labels."
+        )
+    )
+    with open(metrics_dir / "uncertainty_evaluation.json", "w", encoding="utf-8") as fh:
+        json.dump(unc_eval, fh, indent=2)
+    LOGGER.info("F-03 Uncertainty Evaluation: best=%s | reliable=%s | note=%s", best_epistemic_name, epistemic_reliable, unc_eval["interpretation_note"])
+
     # Calibrated thresholds mapped from quantiles/config so LOW/MEDIUM/HIGH are meaningful & non-empty
     q_low = float(np.quantile(va_cal, 0.50))
     q_high = float(np.quantile(va_cal, 0.85))
@@ -397,10 +522,13 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
         {
             "cell_id": tensors.cell_ids[te_mask],
             "time_bucket": pd.to_datetime(tensors.timestamps[te_mask]),
-            "y_true": tensors.y[te_mask].astype(int),
+            "y_true": te_y,
             "dl_prob_raw": te_probs_raw,
             "dl_risk_score": te_probs_cal,
             "mc_std": te_std,
+            "mc_logit_std": te_logit_std,
+            "mc_mutual_info": te_mi,
+            "mc_pred_entropy": te_entropy,
             "xgb_prob": test_preds["XGBoost"],
             "rf_prob": test_preds["Random Forest"],
             "lr_prob": test_preds["Logistic Regression"],
@@ -429,15 +557,18 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
     ratio_thr = float(risk_cfg["surge_ratio_threshold"])
     pred_df["is_surge"] = ((pred_df["risk_delta"] >= delta_thr) & (pred_df["risk_ratio"] >= ratio_thr))
 
-    # Confidence badge based on MC Dropout uncertainty & training sample coverage
+    # F-03: Replace misleading confidence badges with transparent history-coverage flag + raw MC dispersion
     train_counts = cell_meta.set_index("cell_id")["train_crash_count"].to_dict()
     pred_df["train_crash_count"] = pred_df["cell_id"].map(train_counts).fillna(0)
+    min_hist = float(risk_cfg["min_history_for_high_conf"])
+    pred_df["data_coverage"] = np.where(pred_df["train_crash_count"] >= min_hist, "ADEQUATE", "LIMITED")
     std_q33 = float(np.quantile(te_std, 0.40))
     std_q66 = float(np.quantile(te_std, 0.80))
-    pred_df["confidence_level"] = np.where(
-        (pred_df["mc_std"] <= std_q33) & (pred_df["train_crash_count"] >= float(risk_cfg["min_history_for_high_conf"])),
-        "HIGH",
-        np.where(pred_df["mc_std"] <= std_q66, "MEDIUM", "LOW"),
+    # Keep `uncertainty_note` column instead of mislabeling MC std as calibrated confidence
+    pred_df["mc_dispersion_band"] = np.where(
+        pred_df["mc_std"] <= std_q33,
+        "LOWER",
+        np.where(pred_df["mc_std"] <= std_q66, "MODERATE", "HIGHER"),
     )
 
     # Merge essential contextual columns for fast dashboard rendering
@@ -456,81 +587,117 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
         "risk_high_threshold": risk_high_t,
         "surge_delta_threshold": round(delta_thr, 4),
         "surge_ratio_threshold": ratio_thr,
-        "mc_std_high_conf_max": round(std_q33, 5),
-        "mc_std_med_conf_max": round(std_q66, 5),
+        "mc_std_lower_max": round(std_q33, 5),
+        "mc_std_moderate_max": round(std_q66, 5),
+        "epistemic_reliable_for_confidence_labels": epistemic_reliable,
     }
     with open(metrics_dir / "thresholds.json", "w", encoding="utf-8") as fh:
         json.dump(thresholds_meta, fh, indent=2)
 
-    # Ablation studies (using shorter epochs for efficiency while staying strictly comparable)
+    # F-09: Genuine input-channel-drop multi-seed ablation study (identical budget across ALL variants)
     ablation_results: List[Dict[str, Any]] = []
+    ablation_per_seed: List[Dict[str, Any]] = []
     if run_ablation:
-        LOGGER.info("Running systematic ablation studies...")
-        full_row = next(r for r in all_metrics if r["model"] == "CNN-LSTM-Attention")
-        ablation_results.append({
-            "variant": "Full CNN-LSTM-Attention (Baseline DL)",
-            "pr_auc": full_row["pr_auc"],
-            "roc_auc": full_row["roc_auc"],
-            "f1": full_row["f1"],
-            "false_alarm_rate": full_row["false_alarm_rate"],
-            "brier_score": full_row["brier_score"],
-        })
+        abl_seeds = [42, 102, 202]
+        abl_cfg = dict(cfg_dl)
+        abl_cfg["batch_size"] = 512  # Identical batch size & fast GPU throughput across all variants
+        abl_epochs = 12
+        LOGGER.info("Running F-09 genuine channel-drop ablations (%d seeds x 5 variants, %d max epochs, batch=%d)...", len(abl_seeds), abl_epochs, abl_cfg["batch_size"])
 
         weather_feats = {"rain_mm", "snowfall_cm", "visibility_m", "temperature_c", "wind_speed_kmh", "humidity_pct", "cloud_cover_pct", "is_freezing", "is_wet_or_icy"}
         topo_feats = {"road_density", "intersection_count", "traffic_signal_count", "avg_speed_limit", "major_road_ratio", "is_arterial_hub"}
 
-        def _mask_features(X: np.ndarray, drop_set: set[str]) -> np.ndarray:
-            Xc = X.copy()
-            for fi, fname in enumerate(feature_cols):
-                if fname in drop_set:
-                    Xc[:, :, fi] = 0.0
-            return Xc
-
         abl_configs = [
+            ("Full CNN-LSTM-Attention", True, True, set()),
             ("w/o Spatial 2D CNN", False, True, set()),
             ("w/o Temporal Attention", True, False, set()),
             ("w/o Weather Features", True, True, weather_feats),
             ("w/o OSM Road Topology", True, True, topo_feats),
         ]
-        abl_epochs = min(14, int(cfg_dl["epochs"]))
-        for label, use_sp, use_at, drop_set in abl_configs:
-            LOGGER.info("  Ablation: %s", label)
-            set_seed(seed)
-            X_tr_a = _mask_features(tensors.X_seq[tr_mask], drop_set) if drop_set else tensors.X_seq[tr_mask]
-            X_va_a = _mask_features(tensors.X_seq[va_mask], drop_set) if drop_set else tensors.X_seq[va_mask]
-            X_te_a = _mask_features(tensors.X_seq[te_mask], drop_set) if drop_set else tensors.X_seq[te_mask]
 
-            m_abl = SpatioTemporalCNNLSTMAttention(
-                num_features=len(feature_cols),
-                spatial_channels=tensors.X_spatial.shape[1],
-                cnn_channels=int(cfg_dl["cnn_channels"]),
-                lstm_hidden=int(cfg_dl["lstm_hidden"]),
-                lstm_layers=int(cfg_dl["lstm_layers"]),
-                attn_dim=int(cfg_dl["attn_dim"]),
-                dropout=float(cfg_dl["dropout"]),
-                use_spatial_cnn=use_sp,
-                use_attention=use_at,
-            )
-            m_abl, _, _ = _train_torch_model(
-                m_abl,
-                X_tr_a, tensors.X_spatial[tr_mask], tensors.y[tr_mask],
-                X_va_a, tensors.X_spatial[va_mask], tensors.y[va_mask],
-                cfg_dl,
-                device=device,
-                max_epochs=abl_epochs,
-                use_spatial=use_sp,
-            )
-            va_o = _predict_torch_batched(m_abl, X_va_a, tensors.X_spatial[va_mask], device=device, use_spatial=use_sp)
-            te_o = _predict_torch_batched(m_abl, X_te_a, tensors.X_spatial[te_mask], device=device, use_spatial=use_sp)
-            th = find_best_f1_threshold(tensors.y[va_mask], va_o["mean_prob"])
-            mt = compute_classification_metrics(tensors.y[te_mask], te_o["mean_prob"], threshold=th)
+        for label, use_sp, use_at, drop_set in abl_configs:
+            keep_idx = [fi for fi, fname in enumerate(feature_cols) if fname not in drop_set]
+            # TRUE channel removal: slice input tensor width so Conv1d/LSTM parameters shrink genuinely!
+            X_tr_a = tensors.X_seq[tr_mask][:, :, keep_idx]
+            X_va_a = tensors.X_seq[va_mask][:, :, keep_idx]
+            X_te_a = tensors.X_seq[te_mask][:, :, keep_idx]
+            n_feat_a = len(keep_idx)
+
+            seed_rows: List[Dict[str, Any]] = []
+            for sd in abl_seeds:
+                LOGGER.info("  Ablation [%s] | seed=%d | num_features=%d | spatial=%s | attn=%s", label, sd, n_feat_a, use_sp, use_at)
+                set_seed(sd)
+                m_abl = SpatioTemporalCNNLSTMAttention(
+                    num_features=n_feat_a,
+                    spatial_channels=tensors.X_spatial.shape[1],
+                    cnn_channels=int(abl_cfg["cnn_channels"]),
+                    lstm_hidden=int(abl_cfg["lstm_hidden"]),
+                    lstm_layers=int(abl_cfg["lstm_layers"]),
+                    attn_dim=int(abl_cfg["attn_dim"]),
+                    dropout=float(abl_cfg["dropout"]),
+                    use_spatial_cnn=use_sp,
+                    use_attention=use_at,
+                )
+                n_params = int(sum(p.numel() for p in m_abl.parameters()))
+                m_abl, _, _ = _train_torch_model(
+                    m_abl,
+                    X_tr_a, tensors.X_spatial[tr_mask], tensors.y[tr_mask],
+                    X_va_a, tensors.X_spatial[va_mask], tensors.y[va_mask],
+                    abl_cfg,
+                    device=device,
+                    max_epochs=abl_epochs,
+                    use_spatial=use_sp,
+                    seed=sd,
+                )
+                va_o = _predict_torch_batched(m_abl, X_va_a, tensors.X_spatial[va_mask], device=device, use_spatial=use_sp)
+                te_o = _predict_torch_batched(m_abl, X_te_a, tensors.X_spatial[te_mask], device=device, use_spatial=use_sp)
+                _, te_cal_a, _ = _calibrate_probs_platt(va_o["mean_prob"], tensors.y[va_mask], te_o["mean_prob"])
+                th = find_best_f1_threshold(tensors.y[va_mask], va_o["mean_prob"])
+                mt = compute_classification_metrics(tensors.y[te_mask], te_o["mean_prob"], threshold=th)
+                mt_cal = compute_classification_metrics(tensors.y[te_mask], te_cal_a, threshold=find_best_f1_threshold(tensors.y[va_mask], _calibrate_probs_platt(va_o["mean_prob"], tensors.y[va_mask], va_o["mean_prob"])[0]))
+                sr = {
+                    "variant": label,
+                    "seed": sd,
+                    "num_features": n_feat_a,
+                    "num_params": n_params,
+                    "pr_auc": mt["pr_auc"],
+                    "roc_auc": mt["roc_auc"],
+                    "f1": mt["f1"],
+                    "false_alarm_rate": mt["false_alarm_rate"],
+                    "brier_raw": mt["brier_score"],
+                    "brier_cal": mt_cal["brier_score"],
+                    "ece_cal": mt_cal["ece"],
+                }
+                seed_rows.append(sr)
+                ablation_per_seed.append(sr)
+
+            def _ms(key: str) -> Tuple[float, float]:
+                vals = [r[key] for r in seed_rows]
+                return round(float(np.mean(vals)), 4), round(float(np.std(vals, ddof=1) if len(vals) > 1 else 0.0), 4)
+
+            pr_m, pr_s = _ms("pr_auc")
+            roc_m, roc_s = _ms("roc_auc")
+            f1_m, f1_s = _ms("f1")
+            far_m, far_s = _ms("false_alarm_rate")
+            bc_m, bc_s = _ms("brier_cal")
+            ec_m, ec_s = _ms("ece_cal")
             ablation_results.append({
                 "variant": label,
-                "pr_auc": mt["pr_auc"],
-                "roc_auc": mt["roc_auc"],
-                "f1": mt["f1"],
-                "false_alarm_rate": mt["false_alarm_rate"],
-                "brier_score": mt["brier_score"],
+                "n_seeds": len(abl_seeds),
+                "num_features": n_feat_a,
+                "num_params": seed_rows[0]["num_params"],
+                "pr_auc": pr_m,
+                "pr_auc_std": pr_s,
+                "roc_auc": roc_m,
+                "roc_auc_std": roc_s,
+                "f1": f1_m,
+                "f1_std": f1_s,
+                "false_alarm_rate": far_m,
+                "false_alarm_rate_std": far_s,
+                "brier_cal": bc_m,
+                "brier_cal_std": bc_s,
+                "ece_cal": ec_m,
+                "ece_cal_std": ec_s,
             })
 
     # Persist all metrics & curves
@@ -544,8 +711,12 @@ def run_training(cfg: Dict[str, Any] | None = None, run_ablation: bool = True) -
         pd.DataFrame(ablation_results).to_csv(metrics_dir / "ablation_results.csv", index=False)
         with open(metrics_dir / "ablation_results.json", "w", encoding="utf-8") as fh:
             json.dump(ablation_results, fh, indent=2)
+        pd.DataFrame(ablation_per_seed).to_csv(metrics_dir / "ablation_per_seed.csv", index=False)
 
-    LOGGER.info("=== MODEL COMPARISON (Chronological Test Set) ===\n%s", metrics_df[["model", "pr_auc", "roc_auc", "f1", "precision", "recall", "false_alarm_rate", "brier_score"]].to_string(index=False))
+    LOGGER.info(
+        "=== MODEL COMPARISON (Chronological Test Set) ===\n%s",
+        metrics_df[["model", "pr_auc", "roc_auc", "f1", "false_alarm_rate", "brier_raw", "brier_cal", "ece_raw", "ece_cal"]].to_string(index=False),
+    )
     return {"metrics": metrics_df.to_dict(orient="records"), "ablation": ablation_results, "thresholds": thresholds_meta}
 
 

@@ -22,8 +22,8 @@ from src.recommendations.rules import generate_recommendations
 
 def render_xai_dashboard_page(bundle: Dict[str, Any], theme: str) -> None:
     render_page_header(
-        "Explainable AI Dashboard (SHAP & Integrated Gradients)",
-        "Global transparency, Permanent vs Temporary risk attribution, temporal saliency heatmaps, and quantitative faithfulness & stability validation.",
+        "Explainable AI Dashboard — Surrogate SHAP & Direct IG",
+        "Clearly separates XGBoost Surrogate SHAP from direct CNN-LSTM-Attention Integrated Gradients. All attribution shares represent associational model reliance, not causal effects.",
     )
     shap_global: pd.DataFrame = bundle["shap_global"]
     ig_global: pd.DataFrame = bundle.get("ig_global")
@@ -34,19 +34,28 @@ def render_xai_dashboard_page(bundle: Dict[str, Any], theme: str) -> None:
     if xai_val:
         k1, k2, k3, k4 = st.columns(4)
         with k1:
-            render_kpi_card("SHAP Faithfulness Ratio", f"{xai_val['shap_faithfulness_ratio']:.2f}×", f"Top-5 drop {xai_val['shap_faithfulness_topk_prob_shift']:.3f} vs rand {xai_val['shap_faithfulness_random_prob_shift']:.3f}")
+            render_kpi_card("XGBoost SHAP Faithfulness", f"{xai_val['shap_faithfulness_ratio']:.2f}×", f"Top-5 drop {xai_val['shap_faithfulness_topk_prob_shift']:.3f} vs rand {xai_val['shap_faithfulness_random_prob_shift']:.3f}")
         with k2:
-            render_kpi_card("IG Faithfulness Ratio", f"{xai_val['ig_faithfulness_ratio']:.2f}×", f"Top-5 drop {xai_val['ig_faithfulness_topk_prob_shift']:.3f} vs rand {xai_val['ig_faithfulness_random_prob_shift']:.3f}")
+            render_kpi_card("CNN-LSTM IG Faithfulness", f"{xai_val['ig_faithfulness_ratio']:.2f}×", f"Top-5 drop {xai_val['ig_faithfulness_topk_prob_shift']:.3f} vs rand {xai_val['ig_faithfulness_random_prob_shift']:.3f}")
         with k3:
-            render_kpi_card("SHAP Stability (Spearman)", f"{xai_val['shap_stability_spearman_mean']:.3f}", f"σ = {xai_val['shap_stability_spearman_std']:.3f} under noise")
+            render_kpi_card("SHAP / IG Stability (ρ)", f"{xai_val['shap_stability_spearman_mean']:.3f} / {xai_val.get('ig_stability_spearman_mean', 0):.3f}", f"Noise σ={xai_val.get('noise_std_tested', 0.05)}")
         with k4:
-            render_kpi_card("SHAP ↔ IG Agreement", f"{xai_val['shap_ig_global_rank_agreement']:.3f}", "Cross-model rank correlation")
+            render_kpi_card("XGBoost ↔ DL Agreement", f"{xai_val['shap_ig_global_rank_agreement']:.3f}", "Cross-model rank correlation")
 
-        gd = xai_val.get("global_decomposition")
+        gd = xai_val.get("global_decomposition_shap") or xai_val.get("global_decomposition")
         if gd:
-            st.plotly_chart(plot_perm_vs_temp_bar(gd, "Global Permanent vs Temporary Attribution Share", theme=theme), width="stretch")
+            st.plotly_chart(plot_perm_vs_temp_bar(gd, "XGBoost Surrogate SHAP — Group Attribution Share (Associational, Non-Causal)", theme=theme), width="stretch")
+            if "spatiotemporal_prior_mean_abs_per_feature" in gd:
+                st.caption(
+                    f"**Per-feature mean |SHAP| (normalized by group size, XGBoost):** "
+                    f"Permanent ({gd['permanent_n_features']} feats): **`{gd['permanent_mean_abs_per_feature']:.4f}`/feat** • "
+                    f"Spatio-Temporal Priors ({gd['spatiotemporal_prior_n_features']} feats): **`{gd['spatiotemporal_prior_mean_abs_per_feature']:.4f}`/feat** • "
+                    f"Temporary ({gd['temporary_n_features']} feats): **`{gd['temporary_mean_abs_per_feature']:.4f}`/feat** — "
+                    "*associational model reliance only, not causal effect.*"
+                )
 
     # SHAP Beeswarm + Global Feature Importance
+    group_color_map = {"Permanent": "#6366F1", "Spatio-Temporal Prior": "#A855F7", "Temporary": "#0EA5E9"}
     c1, c2 = st.columns(2)
     with c1:
         if "shap_bundle_path" in bundle:
@@ -61,15 +70,23 @@ def render_xai_dashboard_page(bundle: Dict[str, Any], theme: str) -> None:
             y="label",
             color="group",
             orientation="h",
-            title="Global Feature Importance (Mean |SHAP|)",
-            color_discrete_map={"Permanent": "#6366F1", "Temporary": "#0EA5E9"},
+            title="XGBoost Surrogate SHAP — Global Importance (Mean |SHAP|)",
+            color_discrete_map=group_color_map,
         )
-        fig_bar.update_layout(xaxis_title="Mean |SHAP Value|", yaxis_title="")
+        fig_bar.update_layout(xaxis_title="Mean |SHAP Value| (XGBoost)", yaxis_title="")
         st.plotly_chart(_transparent_layout(fig_bar, theme, height=450), width="stretch")
 
-    # Integrated Gradients global & temporal heatmap
+    # Integrated Gradients global & temporal heatmap + 3x3 Spatial CNN branch (R3-09)
     if ig_global is not None and ig_temp is not None:
-        st.markdown('<div class="section-title">Deep Learning Explainability — Integrated Gradients (CNN-LSTM-Attention)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">CNN-LSTM-Attention Joint Integrated Gradients (zero_hazard baseline — Associational)</div>', unsafe_allow_html=True)
+        if xai_val.get("ig_is_joint"):
+            st.caption(
+                f"**Source:** `{xai_val.get('ig_model')}` • "
+                f"Sequence branch: **`{xai_val.get('ig_joint_seq_branch_share_pct', 0):.2f}%`** • "
+                f"3×3 Spatial CNN branch: **`{xai_val.get('ig_joint_spatial_branch_share_pct', 0):.2f}%`** • "
+                f"Mean |Δ| convergence: **`{xai_val.get('ig_mean_abs_convergence_delta', 0):.5f}`** "
+                f"(associational sensitivity, not causal effects)."
+            )
         g1, g2 = st.columns([1, 1.3])
         with g1:
             top_ig = ig_global.head(12).iloc[::-1]
@@ -79,8 +96,8 @@ def render_xai_dashboard_page(bundle: Dict[str, Any], theme: str) -> None:
                 y="label",
                 color="group",
                 orientation="h",
-                title="Integrated Gradients — Top 12 Features",
-                color_discrete_map={"Permanent": "#8B5CF6", "Temporary": "#38BDF8"},
+                title="Joint IG — Top 12 Sequence Features (zero_hazard)",
+                color_discrete_map=group_color_map,
             )
             fig_ig.update_layout(xaxis_title="Mean |IG Attribution|", yaxis_title="")
             st.plotly_chart(_transparent_layout(fig_ig, theme, height=370), width="stretch")
@@ -104,6 +121,25 @@ def render_xai_dashboard_page(bundle: Dict[str, Any], theme: str) -> None:
             )
             fig_hm.update_layout(title="Temporal Saliency Map (Mean |IG| over 24h Window)", xaxis_title="Lookback Interval", yaxis_title="")
             st.plotly_chart(_transparent_layout(fig_hm, theme, height=370), width="stretch")
+
+        ig_sp_df: pd.DataFrame | None = bundle.get("ig_spatial_channels")
+        if ig_sp_df is not None and not ig_sp_df.empty:
+            fig_sp = px.bar(
+                ig_sp_df,
+                x="label",
+                y="mean_abs_ig",
+                title="Joint IG — 3×3 Spatial Neighbor CNN Branch Channels (Mean |IG|, Non-Causal)",
+                text_auto=".4f",
+                color_discrete_sequence=["#14B8A6"],
+            )
+            fig_sp.update_layout(xaxis_title="3×3 Spatial Patch Channel", yaxis_title="Mean |IG Attribution|")
+            st.plotly_chart(_transparent_layout(fig_sp, theme, height=260), width="stretch")
+            st.caption(
+                "*Aggregation note:* Branch shares compare `sum(|sum_T(seq_attr)|)` (temporal attribution summed across "
+                "timesteps before absolute value) vs. `sum(|spatial_attr|)` (voxelwise absolute values). "
+                "`ig_spatial_channels.csv` reports mean absolute net channel sums (`mean(|sum_{3×3}|)`), whereas "
+                "`ig_spatial_mean_abs.npy` stores mean voxelwise absolute attribution (`mean(|attr|)`)."
+            )
 
 
 def render_recommendations_page(bundle: Dict[str, Any], theme: str) -> None:
@@ -137,7 +173,7 @@ def render_recommendations_page(bundle: Dict[str, Any], theme: str) -> None:
         recs = generate_recommendations(row.to_dict(), risk_level=str(row["risk_level"]), is_surge=bool(row["is_surge"]))
         header_badges = f"{badge_html(str(row['risk_level']))} &nbsp;" + (badge_html("SURGE", "CRITICAL") if row["is_surge"] else "")
         with st.expander(f"{row['road_name']} ({row['cell_id']}) — Risk {row['dl_risk_score']:.1%} [{row['risk_level']}]", expanded=bool(row["is_surge"] or row["risk_level"] == "HIGH")):
-            st.markdown(f"{header_badges} &nbsp; Confidence: **{row['confidence_level']}** | Rain: **{row['rain_mm']:.1f} mm** | Vis: **{row['visibility_m']:.0f} m** | Temp: **{row['temperature_c']:.1f}°C**", unsafe_allow_html=True)
+            st.markdown(f"{header_badges} &nbsp; History: **{row['data_coverage']}** | MC σ: **{row['mc_std']:.4f}** | Rain (prev 3h): **{row['rain_mm']:.1f} mm** | Vis: **{row['visibility_m']:.0f} m** | Temp: **{row['temperature_c']:.1f}°C**", unsafe_allow_html=True)
             for r in recs:
                 st.markdown(
                     f"""
@@ -173,7 +209,7 @@ def render_risk_history_page(bundle: Dict[str, Any], theme: str) -> None:
     with k3:
         render_kpi_card("High-Risk Windows", f"{int((hist['risk_level']=='HIGH').sum())}", f"Surges: {int(hist['is_surge'].sum())}")
     with k4:
-        render_kpi_card("Mean Uncertainty (σ)", f"{hist['mc_std'].mean():.4f}", "MC Dropout dispersion")
+        render_kpi_card("Mean MC Dispersion (σ)", f"{hist['mc_std'].mean():.4f}", "Raw MC Dropout std (uncalibrated)")
 
     # Risk trajectory vs actual crashes
     fig = go.Figure()
